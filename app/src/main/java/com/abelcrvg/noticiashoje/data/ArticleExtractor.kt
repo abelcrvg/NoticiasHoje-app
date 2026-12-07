@@ -1,6 +1,8 @@
 package com.abelcrvg.noticiashoje.data
 
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -41,6 +43,14 @@ class ArticleRepository(
 
     private val cache = mutableMapOf<String, Cached>()
 
+    /**
+     * Imagens internas já vistas e a matéria dona de cada uma. A mesma
+     * foto interna aparecendo em outra matéria costuma ser módulo de
+     * recomendadas/mais lidas do portal, então ela é removida das
+     * matérias seguintes.
+     */
+    private val internalImageOwners = mutableMapOf<String, String>()
+
     suspend fun load(item: NewsItem, forceRefresh: Boolean = false): ArticleContent {
         val now = System.currentTimeMillis()
         if (!forceRefresh) {
@@ -48,9 +58,31 @@ class ArticleRepository(
                 if (now - cached.fetchedAtMillis < CACHE_TTL_MILLIS) return cached.content
             }
         }
-        val content = extractor.fetch(item)
+        val content = filterRepeatedInternalImages(item, extractor.fetch(item))
         cache[item.link] = Cached(content, System.currentTimeMillis())
         return content
+    }
+
+    private fun filterRepeatedInternalImages(
+        item: NewsItem,
+        content: ArticleContent
+    ): ArticleContent {
+        val filteredBlocks = content.blocks.filterNot { block ->
+            if (block !is ArticleBlock.Image) return@filterNot false
+            val key = normalizedImageKey(block.url) ?: return@filterNot false
+            val owner = internalImageOwners[key]
+            owner != null && owner != item.link
+        }
+        filteredBlocks.filterIsInstance<ArticleBlock.Image>().forEach { block ->
+            normalizedImageKey(block.url)?.let { key ->
+                if (key !in internalImageOwners) internalImageOwners[key] = item.link
+            }
+        }
+        return if (filteredBlocks == content.blocks) {
+            content
+        } else {
+            content.copy(blocks = filteredBlocks)
+        }
     }
 
     private companion object {
@@ -64,20 +96,37 @@ class ArticleExtractor {
 
     suspend fun fetch(item: NewsItem): ArticleContent = withContext(Dispatchers.IO) {
         val html = try {
-            httpGet(item.link, "text/html,application/xhtml+xml")
+            fetchHtmlWithRetry(item.link)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
+            val failure = e.toSourceFailure()
             throw ArticleExtractionException(
-                "Não foi possível baixar a matéria de ${item.sourceName}. ${e.message.orEmpty()}".trim()
+                "Não foi possível baixar a matéria de ${item.sourceName} agora. " +
+                    "${failure.message} Tente de novo ou abra o original."
             )
         }
         extract(item, html)
     }
 
+    /** Uma nova tentativa curta só para falha transitória de conexão/DNS/timeout. */
+    private suspend fun fetchHtmlWithRetry(url: String): String {
+        return try {
+            httpGet(url, "text/html,application/xhtml+xml")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!e.toSourceFailure().retryable) throw e
+            delay(1_100L)
+            httpGet(url, "text/html,application/xhtml+xml")
+        }
+    }
+
     internal fun extract(item: NewsItem, html: String): ArticleContent {
         val doc = Jsoup.parse(html, item.link)
-        val jsonLd = extractJsonLd(doc)
+        val jsonLd = extractJsonLd(doc, item)
         val meta = extractMeta(doc)
-        val htmlBlocks = extractHtmlBlocks(doc)
+        val htmlBlocks = extractHtmlBlocks(doc, item.title)
         val jsonLdBlocks = jsonLd?.let { splitBodyText(it.bodyText) }.orEmpty()
 
         val blocks = cleanBlocks(
@@ -111,14 +160,39 @@ class ArticleExtractor {
                     !blocks.filterIsInstance<ArticleBlock.Paragraph>().firstOrNull()?.text
                         ?.startsWith(candidate.take(60), ignoreCase = true).orFalse()
             }
-        val imageUrl = listOf(jsonLd?.imageUrl, meta.imageUrl, item.imageUrl)
-            .mapNotNull { resolveUrl(item.link, it) }
-            .firstOrNull { isUsableImageUrl(it) }
-            ?: doc.select("article img, main img").firstNotNullOfOrNull { img ->
-                imageUrlFromElement(img, item.link)
+        // Imagem principal só de fonte estruturada da própria matéria
+        // (JSON-LD conferido contra URL/título, Open Graph) ou da foto do
+        // card. Sem fallback para "primeira imagem de article/main": em
+        // vários portais essa é a foto de um módulo de mais
+        // lidas/recomendadas, repetida em matérias de outros assuntos.
+        // Sem confiança, o leitor fica sem imagem principal.
+        val imageCandidates = listOf(
+            jsonLd?.imageUrl to jsonLd?.imageAlt,
+            meta.imageUrl to meta.imageAlt,
+            item.imageUrl to null
+        ).mapNotNull { (rawUrl, alt) ->
+            resolveUrl(item.link, rawUrl)?.let { resolved -> resolved to alt }
+        }
+        val selectedImage = imageCandidates.firstOrNull { (candidate, alt) ->
+            isUsableImageUrl(candidate) &&
+                !isPromotionalImageUrl(candidate) &&
+                !imageAltLooksLikeOtherHeadline(alt, title)
+        }
+        val imageUrl = selectedImage?.first
+        val metaImageUrl = resolveUrl(item.link, meta.imageUrl)
+        val imageCaption = meta.imageCaption
+            ?.takeIf {
+                imageUrl != null &&
+                    normalizedImageKey(imageUrl) == normalizedImageKey(metaImageUrl) &&
+                    !imageAltLooksLikeOtherHeadline(it, title)
             }
+            ?.let { normalizeText(it) }
+            ?.takeIf { it.isNotBlank() }
+        val mainImageKey = normalizedImageKey(imageUrl)
         val finalBlocks = blocks.filterNot { block ->
-            block is ArticleBlock.Image && block.url == imageUrl
+            block is ArticleBlock.Image &&
+                mainImageKey != null &&
+                normalizedImageKey(block.url) == mainImageKey
         }
 
         return ArticleContent(
@@ -132,8 +206,7 @@ class ArticleExtractor {
                 ?: meta.publishedAtMillis
                 ?: item.publishedAtMillis,
             imageUrl = imageUrl,
-            imageCaption = meta.imageCaption?.let { normalizeText(it) }
-                ?.takeIf { it.isNotBlank() },
+            imageCaption = imageCaption,
             blocks = finalBlocks,
             originalUrl = item.link,
             note = if (restricted) {
@@ -152,12 +225,13 @@ class ArticleExtractor {
         val description: String?,
         val bodyText: String,
         val imageUrl: String?,
+        val imageAlt: String?,
         val author: String?,
         val publishedAtMillis: Long?,
         val accessibleForFree: Boolean?
     )
 
-    private fun extractJsonLd(doc: Document): JsonLdArticle? {
+    private fun extractJsonLd(doc: Document, item: NewsItem): JsonLdArticle? {
         val candidates = mutableListOf<JSONObject>()
         for (script in doc.select("script[type=application/ld+json]")) {
             val text = script.data().trim()
@@ -167,7 +241,25 @@ class ArticleExtractor {
                 collectJsonLd(root, candidates)
             }
         }
-        val best = candidates.maxByOrNull { it.optString("articleBody").length } ?: return null
+        if (candidates.isEmpty()) return null
+
+        // A página pode trazer JSON-LD de matérias recomendadas junto do
+        // da matéria aberta. Só aceita objeto que case com a URL ou com o
+        // título; havendo vários sem casamento, ignora o JSON-LD inteiro
+        // em vez de importar título/foto de outra notícia.
+        val scored = candidates.map { candidate ->
+            candidate to jsonLdMatchScore(candidate, item)
+        }
+        val matching = scored.filter { (_, score) -> score > 0.0 }
+        val pool = when {
+            matching.isNotEmpty() -> matching
+            candidates.size == 1 -> scored
+            else -> emptyList()
+        }
+        val best = pool.maxWithOrNull(
+            compareBy<Pair<JSONObject, Double>> { it.second }
+                .thenBy { it.first.optString("articleBody").length }
+        )?.first ?: return null
         return JsonLdArticle(
             headline = best.optString("headline").ifBlank { best.optString("name") }
                 .takeIf { it.isNotBlank() },
@@ -176,6 +268,7 @@ class ArticleExtractor {
                 .takeIf { it.isNotBlank() },
             bodyText = best.optString("articleBody"),
             imageUrl = imageFromJson(best),
+            imageAlt = imageAltFromJson(best),
             author = authorFromJson(best.opt("author")),
             publishedAtMillis = parseDateToMillis(
                 best.optString("datePublished").ifBlank { best.optString("dateModified") }
@@ -200,6 +293,49 @@ class ArticleExtractor {
             }
             is JSONArray -> for (i in 0 until node.length()) collectJsonLd(node.opt(i), out)
         }
+    }
+
+    private fun jsonLdMatchScore(candidate: JSONObject, item: NewsItem): Double {
+        val itemKey = canonicalUrl(item.link)
+        val candidateUrls = mutableListOf<String>()
+        for (key in listOf("url", "@id")) {
+            candidate.optString(key).takeIf { it.startsWith("http") }
+                ?.let { candidateUrls += it }
+        }
+        when (val mainEntity = candidate.opt("mainEntityOfPage")) {
+            is String -> if (mainEntity.startsWith("http")) candidateUrls += mainEntity
+            is JSONObject -> {
+                for (key in listOf("@id", "url")) {
+                    mainEntity.optString(key).takeIf { it.startsWith("http") }
+                        ?.let { candidateUrls += it }
+                }
+            }
+        }
+        if (candidateUrls.any { canonicalUrl(it) == itemKey }) return 100.0
+
+        val headline = candidate.optString("headline")
+            .ifBlank { candidate.optString("name") }
+        val similarity = headlineSimilarity(headline, item.title)
+        return if (similarity >= 0.55) 60.0 + similarity * 20.0 else 0.0
+    }
+
+    private fun imageAltFromJson(node: JSONObject): String? {
+        for (key in listOf("image", "thumbnailUrl", "thumbnail", "imageUrl")) {
+            val value = node.opt(key) ?: continue
+            val objects = when (value) {
+                is JSONObject -> listOf(value)
+                is JSONArray -> (0 until value.length())
+                    .mapNotNull { value.opt(it) as? JSONObject }
+                else -> emptyList()
+            }
+            for (obj in objects) {
+                for (altKey in listOf("caption", "name", "alternativeHeadline", "description")) {
+                    obj.optString(altKey).takeIf { it.isNotBlank() }
+                        ?.let { return normalizeText(it) }
+                }
+            }
+        }
+        return null
     }
 
     private fun authorFromJson(value: Any?): String? = when (value) {
@@ -264,6 +400,7 @@ class ArticleExtractor {
         val title: String?,
         val description: String?,
         val imageUrl: String?,
+        val imageAlt: String?,
         val imageCaption: String?,
         val author: String?,
         val publishedAtMillis: Long?
@@ -288,9 +425,10 @@ class ArticleExtractor {
                         "[data-component=standfirst]"
                 )?.text()?.trim()?.takeIf { it.length >= 20 },
             imageUrl = meta("og:image", "twitter:image", "twitter:image:src"),
-            imageCaption = meta("og:image:alt", "twitter:image:alt")
-                ?: doc.selectFirst("article figure figcaption, main figure figcaption")
-                    ?.text()?.takeIf { it.isNotBlank() },
+            imageAlt = meta("og:image:alt", "twitter:image:alt"),
+            // Legenda só do alt estruturado da própria imagem principal;
+            // a primeira figura da página pode ser de recomendadas.
+            imageCaption = meta("og:image:alt", "twitter:image:alt"),
             author = meta("article:author", "author", "twitter:creator")
                 ?.takeUnless { it.startsWith("http") }
                 ?: doc.selectFirst("[rel=author], [class*=author-name], [class*=byline]")
@@ -304,7 +442,7 @@ class ArticleExtractor {
 
     // ---- Camada 3: heurística de HTML ----------------------------------------
 
-    private fun extractHtmlBlocks(doc: Document): List<ArticleBlock> {
+    private fun extractHtmlBlocks(doc: Document, articleTitle: String): List<ArticleBlock> {
         val candidates = LinkedHashSet<Element>()
         // Seletores conhecidos por portal (referência: newsrss), depois o genérico.
         candidates += doc.select(profileBodySelectors(doc.baseUri()))
@@ -325,7 +463,7 @@ class ArticleExtractor {
         var bestBlocks: List<ArticleBlock> = emptyList()
         var bestScore = 0
         for (candidate in candidates) {
-            val blocks = blocksFromContainer(candidate)
+            val blocks = blocksFromContainer(candidate, articleTitle)
             val score = totalChars(blocks) - linkTextLength(candidate)
             if (score > bestScore) {
                 bestScore = score
@@ -336,11 +474,14 @@ class ArticleExtractor {
 
         // Último recurso: corpo inteiro da página, ainda removendo o ruído.
         val body = doc.body() ?: return bestBlocks
-        val bodyBlocks = blocksFromContainer(body)
+        val bodyBlocks = blocksFromContainer(body, articleTitle)
         return if (totalChars(bodyBlocks) > totalChars(bestBlocks)) bodyBlocks else bestBlocks
     }
 
-    private fun blocksFromContainer(container: Element): List<ArticleBlock> {
+    private fun blocksFromContainer(
+        container: Element,
+        articleTitle: String
+    ): List<ArticleBlock> {
         val clone = container.clone()
         clone.select(JUNK_SELECTORS).remove()
         val blocks = mutableListOf<ArticleBlock>()
@@ -373,11 +514,20 @@ class ArticleExtractor {
                     }
                 }
                 "figure" -> {
+                    if (isInRelatedModule(element)) continue
                     val img = element.selectFirst("img") ?: continue
                     val url = imageUrlFromElement(img, container.baseUri()) ?: continue
-                    if (!seenImages.add(url)) continue
+                    if (isPromotionalImageUrl(url)) continue
                     val caption = element.selectFirst("figcaption")?.text()
                         ?.let { normalizeText(it) }?.takeIf { it.isNotBlank() }
+                    // Alt/legenda com cara de manchete de outra notícia ou
+                    // figura linkada para outra matéria: é card de
+                    // recomendadas, não foto desta matéria.
+                    if (imageAltLooksLikeOtherHeadline(img.attr("alt"), articleTitle)) continue
+                    if (imageAltLooksLikeOtherHeadline(caption, articleTitle)) continue
+                    if (figureLinksToOtherArticle(element, container.baseUri())) continue
+                    val imageKey = normalizedImageKey(url) ?: url
+                    if (!seenImages.add(imageKey)) continue
                     blocks += ArticleBlock.Image(url, caption)
                 }
                 else -> { // p
@@ -394,6 +544,37 @@ class ArticleExtractor {
             }
         }
         return blocks
+    }
+
+    /** true se a figura está dentro de módulo de relacionadas/mais lidas etc. */
+    private fun isInRelatedModule(element: Element): Boolean {
+        val chain = listOf(element) + element.parents()
+        return chain.any { node ->
+            val marker = listOf(
+                node.className(),
+                node.id(),
+                node.attr("aria-label"),
+                node.attr("data-testid"),
+                node.attr("data-component"),
+                node.attr("data-section")
+            ).joinToString(" ").lowercase()
+            RELATED_MODULE_MARKERS.any { it in marker }
+        }
+    }
+
+    /** Figura dentro de link para outra matéria é card, não foto do texto. */
+    private fun figureLinksToOtherArticle(figure: Element, baseUri: String): Boolean {
+        val anchor = figure.selectFirst("a[href]")
+            ?: figure.parents().firstOrNull { it.tagName() == "a" && it.hasAttr("href") }
+            ?: return false
+        val href = resolveUrl(baseUri, anchor.attr("href")) ?: return false
+        val path = runCatching { URI(href).path.orEmpty().lowercase() }.getOrDefault("")
+        if (listOf(".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif").any { path.endsWith(it) }) {
+            return false
+        }
+        if (canonicalUrl(href) == canonicalUrl(baseUri)) return false
+        val segments = path.split("/").filter { it.isNotBlank() }
+        return segments.size >= 2
     }
 
     /** Seletores de corpo conhecidos por portal; o restante é heurística genérica. */
@@ -459,7 +640,7 @@ class ArticleExtractor {
                 is ArticleBlock.Heading -> "h:" + block.text.lowercase().take(160)
                 is ArticleBlock.Quote -> "q:" + block.text.lowercase().take(160)
                 is ArticleBlock.ListBlock -> "l:" + block.items.joinToString("|").lowercase().take(160)
-                is ArticleBlock.Image -> "i:" + block.url.lowercase()
+                is ArticleBlock.Image -> "i:" + (normalizedImageKey(block.url) ?: block.url.lowercase())
             }
             if (!seen.add(key)) continue
             when (block) {
@@ -561,11 +742,24 @@ class ArticleExtractor {
         const val JUNK_SELECTORS =
             "script, style, noscript, nav, header, footer, aside, form, button, " +
                 "iframe, svg, video, audio, [class*=related], [class*=recomend], " +
+                "[class*=relacionad], [class*=mais-lidas], [class*=mais_lidas], " +
+                "[class*=most-read], [class*=most_read], [class*=webstor], " +
+                "[class*=carousel], [class*=outbrain], [class*=taboola], " +
+                "[class*=leia-tambem], [class*=veja-tambem], " +
                 "[class*=share], [class*=social], [class*=newsletter], " +
                 "[class*=advert], [class*=publicidade], [class*=banner], " +
                 "[class*=sidebar], [class*=paywall], [class*=assine], " +
-                "[id*=related], [id*=share], [id*=newsletter], [id*=sidebar], " +
+                "[id*=related], [id*=recomend], [id*=mais-lidas], " +
+                "[id*=share], [id*=newsletter], [id*=sidebar], " +
                 "[class*=comments], [class*=comentarios]"
+
+        val RELATED_MODULE_MARKERS = listOf(
+            "related", "recomend", "relacionad", "mais-lidas", "mais_lidas",
+            "most-read", "most_read", "webstor", "stories", "carousel",
+            "outbrain", "taboola", "leia-tambem", "leia_tambem",
+            "veja-tambem", "veja_tambem", "more-news", "other-news",
+            "latest-news", "ultimas-noticias", "sidebar"
+        )
 
         val BOILERPLATE = listOf(
             "leia também", "leia tambem", "veja também", "veja tambem",

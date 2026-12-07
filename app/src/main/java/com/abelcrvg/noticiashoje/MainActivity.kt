@@ -1,12 +1,13 @@
 package com.abelcrvg.noticiashoje
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -30,6 +31,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -53,6 +55,7 @@ import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -74,11 +77,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -89,8 +91,10 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -103,10 +107,12 @@ import coil.compose.AsyncImage
 import com.abelcrvg.noticiashoje.data.AppSettings
 import com.abelcrvg.noticiashoje.data.ArticleBlock
 import com.abelcrvg.noticiashoje.data.ArticleContent
+import com.abelcrvg.noticiashoje.data.ArticleExtractionException
 import com.abelcrvg.noticiashoje.data.ArticleRepository
 import com.abelcrvg.noticiashoje.data.ArticleSummaryGenerator
 import com.abelcrvg.noticiashoje.data.ArticleTranslator
 import com.abelcrvg.noticiashoje.data.Category
+import com.abelcrvg.noticiashoje.data.ColorPalette
 import com.abelcrvg.noticiashoje.data.CustomSource
 import com.abelcrvg.noticiashoje.data.CustomSourcesStore
 import com.abelcrvg.noticiashoje.data.KeywordStore
@@ -122,6 +128,7 @@ import com.abelcrvg.noticiashoje.data.SavedStore
 import com.abelcrvg.noticiashoje.data.SettingsStore
 import com.abelcrvg.noticiashoje.data.ThemeMode
 import com.abelcrvg.noticiashoje.data.TranslationCacheStore
+import com.abelcrvg.noticiashoje.data.failureWarning
 import com.abelcrvg.noticiashoje.data.groupSimilarNews
 import com.abelcrvg.noticiashoje.data.looksEnglish
 import com.abelcrvg.noticiashoje.data.matchedKeyword
@@ -141,7 +148,7 @@ class MainActivity : ComponentActivity() {
         val settingsStore = SettingsStore(this)
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }
-            NoticiasHojeTheme(settings.themeMode) {
+            NoticiasHojeTheme(settings.themeMode, settings.colorPalette) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     NoticiasHojeApp(
                         settings = settings,
@@ -157,20 +164,252 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun NoticiasHojeTheme(themeMode: ThemeMode, content: @Composable () -> Unit) {
+private fun NoticiasHojeTheme(
+    themeMode: ThemeMode,
+    colorPalette: ColorPalette,
+    content: @Composable () -> Unit
+) {
     val dark = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
+    // Paleta escolhida pelo usuário vale no app inteiro; sem cor dinâmica
+    // do sistema sobrescrevendo a escolha em aparelhos mais novos.
+    val scheme = paletteColorScheme(colorPalette, dark)
     val context = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && dark -> dynamicDarkColorScheme(context)
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> dynamicLightColorScheme(context)
-        dark -> darkColorScheme()
-        else -> lightColorScheme()
+    SideEffect {
+        val activity = context as? Activity ?: return@SideEffect
+        val window = activity.window
+        window.statusBarColor = scheme.background.toArgb()
+        window.navigationBarColor = scheme.surface.toArgb()
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            isAppearanceLightStatusBars = !dark
+            isAppearanceLightNavigationBars = !dark
+        }
     }
     MaterialTheme(colorScheme = scheme, content = content)
+}
+
+/**
+ * Três paletas (Azul, Verde e Roxo) em claro e escuro. Parte do esquema
+ * Material 3 padrão e troca os papéis principais, mantendo contraste de
+ * texto, notícias lidas em cinza (onSurfaceVariant), destaques de palavra
+ * seguida (secondaryContainer/primary) e estados de erro/aviso.
+ */
+private fun paletteColorScheme(palette: ColorPalette, dark: Boolean): ColorScheme {
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    return when (palette) {
+        ColorPalette.AZUL -> if (dark) {
+            base.copy(
+                primary = Color(0xFFA8C7FA),
+                onPrimary = Color(0xFF062E6F),
+                primaryContainer = Color(0xFF0842A0),
+                onPrimaryContainer = Color(0xFFD3E3FD),
+                secondary = Color(0xFF9ECAFF),
+                onSecondary = Color(0xFF003258),
+                secondaryContainer = Color(0xFF24384D),
+                onSecondaryContainer = Color(0xFFDCE8F7),
+                tertiary = Color(0xFF7DD3FC),
+                onTertiary = Color(0xFF00344D),
+                tertiaryContainer = Color(0xFF004B6B),
+                onTertiaryContainer = Color(0xFFC2E8FF),
+                background = Color(0xFF101418),
+                onBackground = Color(0xFFE2E8F0),
+                surface = Color(0xFF101418),
+                onSurface = Color(0xFFE2E8F0),
+                surfaceVariant = Color(0xFF2A3138),
+                onSurfaceVariant = Color(0xFFC2C9D1),
+                outline = Color(0xFF8A939E),
+                outlineVariant = Color(0xFF414A54),
+                surfaceContainerLowest = Color(0xFF0B0F13),
+                surfaceContainerLow = Color(0xFF161C22),
+                surfaceContainer = Color(0xFF1A2129),
+                surfaceContainerHigh = Color(0xFF242D36),
+                surfaceContainerHighest = Color(0xFF2E3944),
+                surfaceBright = Color(0xFF343F4A),
+                surfaceDim = Color(0xFF101418),
+                inverseSurface = Color(0xFFE2E8F0),
+                inverseOnSurface = Color(0xFF1A2129),
+                inversePrimary = Color(0xFF0B57D0)
+            )
+        } else {
+            base.copy(
+                primary = Color(0xFF0B57D0),
+                onPrimary = Color(0xFFFFFFFF),
+                primaryContainer = Color(0xFFD3E3FD),
+                onPrimaryContainer = Color(0xFF041E49),
+                secondary = Color(0xFF00639B),
+                onSecondary = Color(0xFFFFFFFF),
+                secondaryContainer = Color(0xFFDCE8F7),
+                onSecondaryContainer = Color(0xFF102A43),
+                tertiary = Color(0xFF006A6A),
+                onTertiary = Color(0xFFFFFFFF),
+                tertiaryContainer = Color(0xFF9FF1F1),
+                onTertiaryContainer = Color(0xFF002020),
+                background = Color(0xFFF8FAFD),
+                onBackground = Color(0xFF1A1C1E),
+                surface = Color(0xFFF8FAFD),
+                onSurface = Color(0xFF1A1C1E),
+                surfaceVariant = Color(0xFFE1E7EF),
+                onSurfaceVariant = Color(0xFF44474E),
+                outline = Color(0xFF74777F),
+                outlineVariant = Color(0xFFC4C7CF),
+                surfaceContainerLowest = Color(0xFFFFFFFF),
+                surfaceContainerLow = Color(0xFFF2F6FC),
+                surfaceContainer = Color(0xFFEAF0F8),
+                surfaceContainerHigh = Color(0xFFE4EBF5),
+                surfaceContainerHighest = Color(0xFFDDE6F2),
+                surfaceBright = Color(0xFFF8FAFD),
+                surfaceDim = Color(0xFFD8DEE8),
+                inverseSurface = Color(0xFF2E3136),
+                inverseOnSurface = Color(0xFFF0F4FA),
+                inversePrimary = Color(0xFFA8C7FA)
+            )
+        }
+
+        ColorPalette.VERDE -> if (dark) {
+            base.copy(
+                primary = Color(0xFF7BD88F),
+                onPrimary = Color(0xFF0A3818),
+                primaryContainer = Color(0xFF14532D),
+                onPrimaryContainer = Color(0xFFC4EED0),
+                secondary = Color(0xFFA7D7A8),
+                onSecondary = Color(0xFF17351B),
+                secondaryContainer = Color(0xFF263B2A),
+                onSecondaryContainer = Color(0xFFDCEBDD),
+                tertiary = Color(0xFF7DD3C8),
+                onTertiary = Color(0xFF003731),
+                tertiaryContainer = Color(0xFF00504A),
+                onTertiaryContainer = Color(0xFFB8F1E8),
+                background = Color(0xFF101510),
+                onBackground = Color(0xFFE1E8E1),
+                surface = Color(0xFF101510),
+                onSurface = Color(0xFFE1E8E1),
+                surfaceVariant = Color(0xFF2B332B),
+                onSurfaceVariant = Color(0xFFC1C9C1),
+                outline = Color(0xFF8B958B),
+                outlineVariant = Color(0xFF424A42),
+                surfaceContainerLowest = Color(0xFF0B100B),
+                surfaceContainerLow = Color(0xFF161D16),
+                surfaceContainer = Color(0xFF1A221A),
+                surfaceContainerHigh = Color(0xFF242E24),
+                surfaceContainerHighest = Color(0xFF2E3A2E),
+                surfaceBright = Color(0xFF344034),
+                surfaceDim = Color(0xFF101510),
+                inverseSurface = Color(0xFFE1E8E1),
+                inverseOnSurface = Color(0xFF1A221A),
+                inversePrimary = Color(0xFF146C2E)
+            )
+        } else {
+            base.copy(
+                primary = Color(0xFF146C2E),
+                onPrimary = Color(0xFFFFFFFF),
+                primaryContainer = Color(0xFFC4EED0),
+                onPrimaryContainer = Color(0xFF072711),
+                secondary = Color(0xFF386A20),
+                onSecondary = Color(0xFFFFFFFF),
+                secondaryContainer = Color(0xFFDCEBDD),
+                onSecondaryContainer = Color(0xFF17351B),
+                tertiary = Color(0xFF006A6A),
+                onTertiary = Color(0xFFFFFFFF),
+                tertiaryContainer = Color(0xFF9FF1E8),
+                onTertiaryContainer = Color(0xFF00201D),
+                background = Color(0xFFF7FBF7),
+                onBackground = Color(0xFF191D19),
+                surface = Color(0xFFF7FBF7),
+                onSurface = Color(0xFF191D19),
+                surfaceVariant = Color(0xFFDEE5DE),
+                onSurfaceVariant = Color(0xFF424942),
+                outline = Color(0xFF727972),
+                outlineVariant = Color(0xFFC2C9C2),
+                surfaceContainerLowest = Color(0xFFFFFFFF),
+                surfaceContainerLow = Color(0xFFF1F7F1),
+                surfaceContainer = Color(0xFFE9F2E9),
+                surfaceContainerHigh = Color(0xFFE2EDE2),
+                surfaceContainerHighest = Color(0xFFDAE7DA),
+                surfaceBright = Color(0xFFF7FBF7),
+                surfaceDim = Color(0xFFD9E2D9),
+                inverseSurface = Color(0xFF2E332E),
+                inverseOnSurface = Color(0xFFF0F5F0),
+                inversePrimary = Color(0xFF7BD88F)
+            )
+        }
+
+        ColorPalette.ROXO -> if (dark) {
+            base.copy(
+                primary = Color(0xFFD0BCFF),
+                onPrimary = Color(0xFF381E72),
+                primaryContainer = Color(0xFF4F378B),
+                onPrimaryContainer = Color(0xFFEADDFF),
+                secondary = Color(0xFFCCC2DC),
+                onSecondary = Color(0xFF332D41),
+                secondaryContainer = Color(0xFF3A334D),
+                onSecondaryContainer = Color(0xFFE8DEF8),
+                tertiary = Color(0xFFEFB8C8),
+                onTertiary = Color(0xFF633B48),
+                tertiaryContainer = Color(0xFF7D5260),
+                onTertiaryContainer = Color(0xFFFFD8E4),
+                background = Color(0xFF141118),
+                onBackground = Color(0xFFE7E0EC),
+                surface = Color(0xFF141118),
+                onSurface = Color(0xFFE7E0EC),
+                surfaceVariant = Color(0xFF322E3A),
+                onSurfaceVariant = Color(0xFFCAC4D0),
+                outline = Color(0xFF948F9A),
+                outlineVariant = Color(0xFF48454F),
+                surfaceContainerLowest = Color(0xFF0F0D13),
+                surfaceContainerLow = Color(0xFF1D1A24),
+                surfaceContainer = Color(0xFF211E2A),
+                surfaceContainerHigh = Color(0xFF2B2735),
+                surfaceContainerHighest = Color(0xFF363140),
+                surfaceBright = Color(0xFF3B3646),
+                surfaceDim = Color(0xFF141118),
+                inverseSurface = Color(0xFFE7E0EC),
+                inverseOnSurface = Color(0xFF211E2A),
+                inversePrimary = Color(0xFF6750A4)
+            )
+        } else {
+            base.copy(
+                primary = Color(0xFF6750A4),
+                onPrimary = Color(0xFFFFFFFF),
+                primaryContainer = Color(0xFFEADDFF),
+                onPrimaryContainer = Color(0xFF21005D),
+                secondary = Color(0xFF625B71),
+                onSecondary = Color(0xFFFFFFFF),
+                secondaryContainer = Color(0xFFE8DEF8),
+                onSecondaryContainer = Color(0xFF1D192B),
+                tertiary = Color(0xFF7D5260),
+                onTertiary = Color(0xFFFFFFFF),
+                tertiaryContainer = Color(0xFFFFD8E4),
+                onTertiaryContainer = Color(0xFF31111D),
+                background = Color(0xFFFBF8FF),
+                onBackground = Color(0xFF1D1B20),
+                surface = Color(0xFFFBF8FF),
+                onSurface = Color(0xFF1D1B20),
+                surfaceVariant = Color(0xFFE7E0EC),
+                onSurfaceVariant = Color(0xFF49454F),
+                outline = Color(0xFF7A757F),
+                outlineVariant = Color(0xFFCAC4D0),
+                surfaceContainerLowest = Color(0xFFFFFFFF),
+                surfaceContainerLow = Color(0xFFF7F2FA),
+                surfaceContainer = Color(0xFFF3EDF7),
+                surfaceContainerHigh = Color(0xFFECE6F0),
+                surfaceContainerHighest = Color(0xFFE6E0E9),
+                surfaceBright = Color(0xFFFBF8FF),
+                surfaceDim = Color(0xFFDED8E1),
+                inverseSurface = Color(0xFF322F35),
+                inverseOnSurface = Color(0xFFF5EFF7),
+                inversePrimary = Color(0xFFD0BCFF)
+            )
+        }
+    }
+}
+
+private fun palettePreviewColor(palette: ColorPalette): Color = when (palette) {
+    ColorPalette.AZUL -> Color(0xFF0B57D0)
+    ColorPalette.VERDE -> Color(0xFF146C2E)
+    ColorPalette.ROXO -> Color(0xFF6750A4)
 }
 
 private enum class CategoryFilter(val label: String, val category: Category?) {
@@ -587,7 +826,7 @@ private fun HomeScreen(
             result != null && result.items.isEmpty() -> {
                 ErrorState(
                     message = "Não foi possível carregar as notícias. Verifique sua conexão e tente de novo.",
-                    details = result.failedSources.joinToString("\n") { "${it.sourceName}: ${it.error}" },
+                    details = result.failureWarning().orEmpty(),
                     onRetry = onRetry
                 )
             }
@@ -615,19 +854,19 @@ private fun HomeScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val warnings = result?.failedSources.orEmpty()
-                    if (warnings.isNotEmpty()) {
+                    val warning = result?.failureWarning()
+                    if (!warning.isNullOrBlank()) {
                         item {
                             Card(
                                 colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer
                                 )
                             ) {
                                 Text(
-                                    text = warnings.joinToString("\n") { "${it.sourceName}: ${it.error}" },
+                                    text = warning,
                                     modifier = Modifier.padding(12.dp),
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                             }
                         }
@@ -824,7 +1063,7 @@ private fun NewsCard(
                     text = listOfNotNull(
                         item.category.label,
                         formatTime(item.publishedAtMillis),
-                        if (item.fromFallback) "via fallback" else null,
+                        if (item.fromFallback) "via fonte alternativa" else null,
                         if (isRead) "lida" else null
                     ).joinToString(" • "),
                     style = MaterialTheme.typography.bodySmall,
@@ -1022,6 +1261,29 @@ private fun SettingsScreen(
                 )
             }
         }
+
+        SettingsSectionTitle("Cor do app")
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(ColorPalette.entries) { palette ->
+                FilterChip(
+                    selected = settings.colorPalette == palette,
+                    onClick = { onSettingsChange(settings.copy(colorPalette = palette)) },
+                    leadingIcon = {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .background(palettePreviewColor(palette), CircleShape)
+                        )
+                    },
+                    label = { Text(palette.label) }
+                )
+            }
+        }
+        Text(
+            text = "A cor vale para o app inteiro, no tema claro e no escuro.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
 
         SettingsSectionTitle("Fonte do leitor")
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1273,7 +1535,11 @@ private fun ReaderScreen(
             ReaderState.Success(content)
         } catch (e: Exception) {
             ReaderState.Error(
-                e.message ?: "Não foi possível carregar esta matéria no leitor."
+                // Só mensagens já preparadas em pt-BR pelo extrator; nunca
+                // a mensagem crua da exceção de rede.
+                (e as? ArticleExtractionException)?.message
+                    ?: "Não foi possível carregar esta matéria no leitor. " +
+                    "Tente de novo ou abra o original."
             )
         }
     }

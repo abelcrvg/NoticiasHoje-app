@@ -40,7 +40,13 @@ homepage como critério seguinte.
 
 RSS, sitemap e Google News RSS são apenas **fallback**: só entram quando a
 varredura da homepage daquela fonte falha, é bloqueada ou não rende itens
-aproveitáveis. Quando o fallback é usado, a tela avisa.
+aproveitáveis. Quando o fallback funciona, não aparece aviso de erro; o
+card só mostra o selo discreto "via fonte alternativa". Falhas transitórias
+de conexão/DNS/timeout ganham uma nova tentativa automática após espera
+curta (na homepage e no fallback); erros permanentes como HTTP 403/404 não
+são repetidos. Se várias fontes falharem por conexão, a tela mostra um
+aviso único em pt-BR, sem mensagem técnica crua, e as notícias já salvas
+das fontes que falharam continuam visíveis.
 
 Regras de caminho por fonte (adaptadas dos crawlers do newsrss): G1 e ge só
 aceitam URLs com `/noticia/`; UOL exclui blogs, colunas e opinião; TecMundo
@@ -140,7 +146,11 @@ Observações sobre as fontes novas:
   **Configurações**. Notícias lidas ficam em cinza na lista (imagem
   dessaturada) e podem ser marcadas como não lidas; ler mais tarde e
   lidas persistem no aparelho (favoritos antigos são migrados).
-- Configurações persistentes: tema sistema/claro/escuro, fonte tipográfica
+- Configurações persistentes: tema sistema/claro/escuro aplicado ao app
+  inteiro (lista, leitor, configurações, abas, cards, barra inferior e
+  estados de erro, incluindo barras do sistema), **3 paletas de cor**
+  selecionáveis em Configurações → Cor do app (**Azul**, **Verde** e
+  **Roxo**, funcionando no claro e no escuro), fonte tipográfica
   do leitor (Padrão, Serifada, Mono, Cursiva — fontes do sistema, sem
   download) e tamanho do texto do leitor (85% a 150%, com prévia).
 - Fontes personalizadas: em Configurações, adicionar qualquer site pelo
@@ -174,7 +184,16 @@ Observações sobre as fontes novas:
   leitor restaura a fração lida de cada artigo (vale mesmo mudando o
   tamanho da fonte). Atualização manual do feed volta ao topo.
 - Estados de carregando, erro, sem internet e erro isolado por fonte
-  (uma fonte fora do ar não derruba as outras).
+  (uma fonte fora do ar não derruba as outras), com mensagens amigáveis
+  em pt-BR e aviso agregado quando várias fontes falham por conexão.
+- Seleção conservadora de imagens: a foto principal do leitor só vem de
+  JSON-LD conferido contra URL/título da matéria, Open Graph validado ou
+  foto do card — sem pegar a primeira imagem da página, que em vários
+  portais é de módulo de mais lidas/recomendadas. Imagens internas de
+  módulos relacionados, linkadas para outra matéria ou com alt/legenda de
+  outra manchete são rejeitadas; a mesma foto repetida em várias manchetes
+  é limpa dos cards. Sem confiança, melhor sem imagem do que com foto
+  errada.
 
 ## Limites e cuidados
 
@@ -217,6 +236,8 @@ app/src/main/java/com/abelcrvg/noticiashoje/
     ├── ArticleTranslator.kt # tradução ML Kit no aparelho + detecção de inglês
     ├── ArticleSummary.kt    # resumo extrativo local + tempo de leitura
     ├── NewsGrouping.kt      # agrupamento entre fontes + palavras seguidas
+    ├── NetworkErrors.kt     # classificação de erros de rede em pt-BR
+    ├── ImageSelection.kt    # foto certa: anti-recomendadas/repetidas
     ├── Stores.kt            # configurações, fontes personalizadas, cache,
     │                        # ler mais tarde/offline, lidas, palavras,
     │                        # posições de rolagem, cache de traduções

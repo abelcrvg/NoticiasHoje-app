@@ -49,16 +49,19 @@ data class SourceConfig(
 data class SourceOutcome(
     val sourceName: String,
     val items: List<NewsItem>,
-    val error: String? = null,
+    /** Falha já classificada em pt-BR; null quando a fonte carregou. */
+    val failure: SourceFailure? = null,
     val usedFallback: Boolean = false
 )
 
 data class NewsResult(
     val items: List<NewsItem>,
     val outcomes: List<SourceOutcome>,
-    val fetchedAtMillis: Long
+    val fetchedAtMillis: Long,
+    /** true quando itens salvos de fontes que falharam continuam na lista. */
+    val hasCachedItemsFromFailedSources: Boolean = false
 ) {
-    val failedSources: List<SourceOutcome> get() = outcomes.filter { it.error != null }
+    val failedSources: List<SourceOutcome> get() = outcomes.filter { it.failure != null }
 }
 
 /** Blocos do leitor nativo, na ordem editorial da matéria. */

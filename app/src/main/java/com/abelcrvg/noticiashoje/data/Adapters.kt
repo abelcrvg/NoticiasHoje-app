@@ -31,12 +31,12 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.2 (prototipo Android; leitor nativo com atribuicao da fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.3.1 (prototipo Android; leitor nativo com atribuicao da fonte)"
 
 internal fun httpGet(url: String, accept: String): String {
     val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = 12_000
-        readTimeout = 15_000
+        connectTimeout = 10_000
+        readTimeout = 12_000
         instanceFollowRedirects = true
         setRequestProperty("User-Agent", USER_AGENT)
         setRequestProperty("Accept", accept)
@@ -45,7 +45,7 @@ internal fun httpGet(url: String, accept: String): String {
     try {
         val code = connection.responseCode
         if (code !in 200..299) {
-            throw IllegalStateException("HTTP $code ao acessar $url")
+            throw HttpStatusException(code)
         }
         val charset = connection.contentType
             ?.substringAfter("charset=", "")
@@ -152,9 +152,11 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
         items += extractFromAnchors(html)
         val deduped = dedupe(items)
         if (deduped.isEmpty()) {
-            throw IllegalStateException("Nenhuma manchete reconhecida na página inicial de ${config.name}")
+            throw EmptySourceException("Nenhuma manchete reconhecida na página inicial")
         }
-        return deduped.take(MAX_ITEMS)
+        // Mesma foto em várias manchetes = módulo genérico/recomendado,
+        // não a imagem de cada matéria.
+        return clearRepeatedCardImages(deduped).take(MAX_ITEMS)
     }
 
     private fun dedupe(items: List<NewsItem>): List<NewsItem> {
@@ -244,7 +246,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                             sourceName = config.name,
                             category = inferCategory(resolved, config.defaultCategory),
                             summary = stripHtml(node.optString("description")),
-                            imageUrl = imageFromJson(node),
+                            imageUrl = trustedJsonImage(node, cleanTitle),
                             publishedAtMillis = parseDateToMillis(
                                 node.optString("datePublished").ifBlank { node.optString("dateModified") }
                             )
@@ -258,6 +260,43 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                 for (i in 0 until node.length()) collectFromJson(node.opt(i), out)
             }
         }
+    }
+
+    /**
+     * Só usa imagem do JSON quando ela pertence ao próprio objeto da
+     * manchete. Objetos de lista/página (ItemList, WebPage etc.) podem
+     * trazer a foto de um destaque/recomendado e contaminar vários cards.
+     */
+    private fun trustedJsonImage(node: JSONObject, title: String): String? {
+        val type = node.optString("@type").lowercase()
+        if (listOf("itemlist", "collectionpage", "webpage", "website", "breadcrumblist")
+                .any { it in type }
+        ) {
+            return null
+        }
+        if (node.has("itemListElement")) return null
+        val candidate = imageFromJson(node) ?: return null
+        if (isPromotionalImageUrl(candidate)) return null
+        if (imageAltLooksLikeOtherHeadline(imageAltFromJson(node), title)) return null
+        return candidate
+    }
+
+    private fun imageAltFromJson(node: JSONObject): String? {
+        for (key in listOf("image", "thumbnailUrl", "thumbnail", "imageUrl")) {
+            val value = node.opt(key) ?: continue
+            val objects = when (value) {
+                is JSONObject -> listOf(value)
+                is JSONArray -> (0 until value.length())
+                    .mapNotNull { value.opt(it) as? JSONObject }
+                else -> emptyList()
+            }
+            for (obj in objects) {
+                for (altKey in listOf("caption", "name", "alternativeHeadline", "description")) {
+                    obj.optString(altKey).takeIf { it.isNotBlank() }?.let { return stripHtml(it) }
+                }
+            }
+        }
+        return null
     }
 
     private fun imageFromJson(node: JSONObject): String? {
@@ -301,19 +340,26 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
             val resolved = resolve(href) ?: continue
             if (!isArticleUrl(resolved)) continue
 
-            val imgAttrs = imgRegex.find(inner)?.groupValues?.get(1).orEmpty()
+            val imageMatches = imgRegex.findAll(inner).toList()
+            val imgAttrs = imageMatches.firstOrNull()?.groupValues?.get(1).orEmpty()
             val imgAlt = Regex("""alt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
                 .find(imgAttrs)?.groupValues?.get(1)?.let { stripHtml(it) }.orEmpty()
             val text = stripHtml(inner)
             val attrTitle = titleAttrRegex.find(attrs)?.groupValues?.get(1)?.let { stripHtml(it) }.orEmpty()
-            val heading = Regex(
+            val headings = Regex(
                 "<h[1-5][^>]*>(.*?)</h[1-5]>",
                 setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
-            ).find(inner)?.groupValues?.get(1)?.let { stripHtml(it) }.orEmpty()
-
-            val title = listOf(heading, text, imgAlt, attrTitle)
+            ).findAll(inner)
+                .map { stripHtml(it.groupValues[1]) }
                 .filter { it.length in MIN_TITLE..MAX_TITLE }
-                .minByOrNull { it.length }
+                .distinct()
+                .toList()
+
+            // Título do card vem do heading/atributo/texto; o alt da foto
+            // é o último recurso, para não trocar a manchete pela legenda
+            // de uma imagem recomendada.
+            val title = listOf(headings.firstOrNull().orEmpty(), attrTitle, text, imgAlt)
+                .firstOrNull { it.length in MIN_TITLE..MAX_TITLE }
                 ?: continue
             if (NAV_WORDS.any { title.equals(it, ignoreCase = true) }) continue
 
@@ -322,7 +368,14 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
             } else {
                 ""
             }
-            val imageUrl = extractImageUrl(imgAttrs)
+            // Âncora com várias manchetes/imagens é um módulo agregado:
+            // a associação foto↔matéria é ambígua, então fica sem foto.
+            val ambiguousCard = headings.size > 1 || imageMatches.size > 1
+            val imageUrl = extractImageUrl(imgAttrs)?.takeUnless { candidate ->
+                ambiguousCard ||
+                    isPromotionalImageUrl(candidate) ||
+                    imageAltLooksLikeOtherHeadline(imgAlt, title)
+            }
             val publishedAt = timeRegex.find(inner)?.groupValues?.get(1)?.let { parseDateToMillis(it) }
                 ?: dateFromUrl(resolved)
 
@@ -387,10 +440,11 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
 class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
 
     override suspend fun fetch(): List<NewsItem> {
-        val url = config.fallbackRssUrl ?: throw IllegalStateException("Fonte sem fallback RSS")
+        val url = config.fallbackRssUrl
+            ?: throw EmptySourceException("Fonte sem alternativa de atualização")
         val xml = httpGet(url, "application/rss+xml,application/xml,text/xml")
         val items = parseRss(xml)
-        if (items.isEmpty()) throw IllegalStateException("Fallback RSS vazio para ${config.name}")
+        if (items.isEmpty()) throw EmptySourceException("Alternativa sem manchetes aproveitáveis")
         return items
     }
 
@@ -456,7 +510,7 @@ class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                                 sourceName = config.name,
                                 category = inferCategory(cleanLink, config.defaultCategory),
                                 summary = stripHtml(description).take(280),
-                                imageUrl = image,
+                                imageUrl = image?.takeUnless { isPromotionalImageUrl(it) },
                                 publishedAtMillis = parseDateToMillis(pubDate),
                                 position = position++,
                                 fromFallback = true
@@ -469,6 +523,6 @@ class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
             }
             event = parser.next()
         }
-        return items.take(60)
+        return clearRepeatedCardImages(items).take(60)
     }
 }

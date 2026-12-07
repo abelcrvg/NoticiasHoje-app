@@ -16,6 +16,13 @@ enum class ThemeMode(val label: String) {
     DARK("Escuro")
 }
 
+/** Paletas de cor do app inteiro, nos modos claro e escuro. */
+enum class ColorPalette(val label: String) {
+    AZUL("Azul"),
+    VERDE("Verde"),
+    ROXO("Roxo")
+}
+
 enum class ReaderFont(val label: String, val family: FontFamily) {
     SANS("Padrão", FontFamily.SansSerif),
     SERIF("Serifada", FontFamily.Serif),
@@ -25,6 +32,7 @@ enum class ReaderFont(val label: String, val family: FontFamily) {
 
 data class AppSettings(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val colorPalette: ColorPalette = ColorPalette.AZUL,
     val readerFont: ReaderFont = ReaderFont.SANS,
     /** Escala do texto do leitor (1.0 = tamanho padrão). */
     val readerFontScale: Float = 1.0f
@@ -38,6 +46,9 @@ class SettingsStore(context: Context) {
         themeMode = runCatching {
             ThemeMode.valueOf(prefs.getString(KEY_THEME, ThemeMode.SYSTEM.name)!!)
         }.getOrDefault(ThemeMode.SYSTEM),
+        colorPalette = runCatching {
+            ColorPalette.valueOf(prefs.getString(KEY_PALETTE, ColorPalette.AZUL.name)!!)
+        }.getOrDefault(ColorPalette.AZUL),
         readerFont = runCatching {
             ReaderFont.valueOf(prefs.getString(KEY_FONT, ReaderFont.SANS.name)!!)
         }.getOrDefault(ReaderFont.SANS),
@@ -47,6 +58,7 @@ class SettingsStore(context: Context) {
     fun save(settings: AppSettings) {
         prefs.edit()
             .putString(KEY_THEME, settings.themeMode.name)
+            .putString(KEY_PALETTE, settings.colorPalette.name)
             .putString(KEY_FONT, settings.readerFont.name)
             .putFloat(KEY_SCALE, settings.readerFontScale.coerceIn(MIN_SCALE, MAX_SCALE))
             .apply()
@@ -56,6 +68,7 @@ class SettingsStore(context: Context) {
         const val MIN_SCALE = 0.85f
         const val MAX_SCALE = 1.5f
         private const val KEY_THEME = "tema"
+        private const val KEY_PALETTE = "paleta_cor"
         private const val KEY_FONT = "fonte_leitor"
         private const val KEY_SCALE = "tamanho_leitor"
     }

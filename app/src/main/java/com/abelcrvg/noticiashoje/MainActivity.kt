@@ -139,6 +139,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -1062,7 +1063,7 @@ private fun NewsCard(
                 Text(
                     text = listOfNotNull(
                         item.category.label,
-                        formatTime(item.publishedAtMillis),
+                        formatTime(item.publishedAtMillis, item.publishedAtVerified),
                         if (item.fromFallback) "via fonte alternativa" else null,
                         if (isRead) "lida" else null
                     ).joinToString(" • "),
@@ -1167,7 +1168,7 @@ private fun NewsCard(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                formatTime(other.publishedAtMillis)?.let { time ->
+                                formatTime(other.publishedAtMillis, other.publishedAtVerified)?.let { time ->
                                     Text(
                                         text = if (otherRead) "$time • lida" else time,
                                         style = MaterialTheme.typography.bodySmall,
@@ -1800,7 +1801,7 @@ private fun ArticleReader(
                 }
                 val byline = listOfNotNull(
                     displayed.author?.takeIf { it.isNotBlank() }?.let { "Por $it" },
-                    formatTime(displayed.publishedAtMillis),
+                    formatTime(displayed.publishedAtMillis, displayed.publishedAtVerified),
                     "$readingMinutes min de leitura"
                 ).joinToString(" • ")
                 if (byline.isNotBlank()) {
@@ -2104,10 +2105,13 @@ private fun ErrorState(message: String, details: String, onRetry: () -> Unit) {
     }
 }
 
-private fun formatTime(millis: Long?): String? {
-    if (millis == null || millis <= 0) return null
+private fun formatTime(millis: Long?, verified: Boolean): String? {
+    // Sem provenance confiável, não mostra nada: melhor omitir do que
+    // apresentar coleta/cache/atualização como horário de postagem.
+    if (!verified || millis == null || millis <= 0) return null
     val now = System.currentTimeMillis()
-    val diffMinutes = (now - millis) / 60_000
+    if (millis > now + 5 * 60_000L) return null
+    val diffMinutes = ((now - millis) / 60_000).coerceAtLeast(0)
     return when {
         diffMinutes < 1 -> "agora"
         diffMinutes < 60 -> "há $diffMinutes min"
@@ -2119,7 +2123,9 @@ private fun formatTime(millis: Long?): String? {
             val sameYear = Calendar.getInstance().get(Calendar.YEAR) ==
                 Calendar.getInstance().apply { timeInMillis = millis }.get(Calendar.YEAR)
             val pattern = if (sameYear) "dd/MM 'às' HH:mm" else "dd/MM/yyyy 'às' HH:mm"
-            SimpleDateFormat(pattern, Locale("pt", "BR")).format(Date(millis))
+            SimpleDateFormat(pattern, Locale("pt", "BR")).apply {
+                timeZone = TimeZone.getDefault()
+            }.format(Date(millis))
         }
     }
 }

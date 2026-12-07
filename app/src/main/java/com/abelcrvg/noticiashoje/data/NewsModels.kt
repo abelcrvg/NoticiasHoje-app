@@ -17,6 +17,13 @@ data class NewsItem(
     val summary: String = "",
     val imageUrl: String? = null,
     val publishedAtMillis: Long? = null,
+    /**
+     * true só quando [publishedAtMillis] veio de um campo explícito de
+     * publicação da própria matéria/card, com fuso/offset verificável.
+     * Datas inferidas, de atualização, coleta ou cache antigo ficam false
+     * e nunca são exibidas como horário de postagem.
+     */
+    val publishedAtVerified: Boolean = false,
     /** Ordem de destaque na página inicial (0 = primeiro card). */
     val position: Int = Int.MAX_VALUE,
     /** true quando veio do fallback (RSS/Google News), não da homepage. */
@@ -80,6 +87,8 @@ data class ArticleContent(
     val sourceName: String,
     val author: String?,
     val publishedAtMillis: Long?,
+    /** Ver [NewsItem.publishedAtVerified]. */
+    val publishedAtVerified: Boolean = false,
     val imageUrl: String?,
     val imageCaption: String?,
     val blocks: List<ArticleBlock>,

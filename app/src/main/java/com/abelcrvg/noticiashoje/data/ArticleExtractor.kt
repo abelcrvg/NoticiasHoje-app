@@ -204,7 +204,10 @@ class ArticleExtractor {
                 ?.takeIf { it.isNotBlank() },
             publishedAtMillis = jsonLd?.publishedAtMillis
                 ?: meta.publishedAtMillis
-                ?: item.publishedAtMillis,
+                ?: item.publishedAtMillis.takeIf { item.publishedAtVerified },
+            publishedAtVerified = jsonLd?.publishedAtMillis != null ||
+                meta.publishedAtMillis != null ||
+                (item.publishedAtVerified && item.publishedAtMillis != null),
             imageUrl = imageUrl,
             imageCaption = imageCaption,
             blocks = finalBlocks,
@@ -270,9 +273,14 @@ class ArticleExtractor {
             imageUrl = imageFromJson(best),
             imageAlt = imageAltFromJson(best),
             author = authorFromJson(best.opt("author")),
-            publishedAtMillis = parseDateToMillis(
-                best.optString("datePublished").ifBlank { best.optString("dateModified") }
-            ),
+            // Sem casamento de URL/título, o objeto pode ser de uma
+            // recomendada: não importa a data dele. dateModified também
+            // não é horário de postagem.
+            publishedAtMillis = if (matching.isNotEmpty()) {
+                parseReliablePublishedAtMillis(best.optString("datePublished"))
+            } else {
+                null
+            },
             accessibleForFree = when {
                 best.has("isAccessibleForFree") -> best.optBoolean("isAccessibleForFree", true)
                 else -> null
@@ -433,9 +441,13 @@ class ArticleExtractor {
                 ?.takeUnless { it.startsWith("http") }
                 ?: doc.selectFirst("[rel=author], [class*=author-name], [class*=byline]")
                     ?.text()?.trim()?.takeIf { it.length in 3..80 },
-            publishedAtMillis = parseDateToMillis(
-                meta("article:published_time", "article:modified_time", "datePublished")
-                    ?: doc.selectFirst("time[datetime]")?.attr("datetime")
+            // Só metadado explícito de publicação. article:modified_time
+            // e o primeiro <time> da página (que pode ser de relacionada
+            // ou de atualização) não são apresentados como postagem.
+            publishedAtMillis = parseReliablePublishedAtMillis(
+                meta("article:published_time", "datePublished")
+                    ?: doc.selectFirst("time[itemprop=datePublished][datetime]")
+                        ?.attr("datetime")
             )
         )
     }

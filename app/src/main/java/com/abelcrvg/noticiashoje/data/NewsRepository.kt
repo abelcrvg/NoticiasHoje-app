@@ -81,13 +81,29 @@ class NewsRepository(context: Context) {
             ).also { memoryCache = it }
         }
 
-        val activeSourceNames = sources.map { it.name }.toSet()
+        // Homepage é a fonte das manchetes quentes/recentes. Cache só
+        // complementa fonte que falhou por completo: se a homepage (ou a
+        // alternativa) respondeu, itens salvos que saíram da página não
+        // voltam para disputar o topo como se ainda fossem destaque.
+        val freshHomepage = outcomes
+            .filter { !it.usedFallback }
+            .flatMap { it.items }
+        val freshFallback = outcomes
+            .filter { it.usedFallback }
+            .flatMap { it.items }
+        val cachedByLink = cached?.items.orEmpty().associateBy { it.link }
         val keptFromCache = cached?.items.orEmpty().filter { item ->
-            item.sourceName in activeSourceNames && !isTooOld(item, now)
+            item.sourceName in failedSourceNames && !isTooOld(item, now)
         }
-        val merged = arrangeFeed(
-            clearRepeatedCardImages(
-                (fresh + keptFromCache).distinctBy { it.link }
+        val merged = clearRepeatedCardImages(
+            arrangeFeed(
+                homepageItems = freshHomepage.map {
+                    mergeVerifiedCachedDate(it, cachedByLink[it.link])
+                },
+                fallbackItems = freshFallback.map {
+                    mergeVerifiedCachedDate(it, cachedByLink[it.link])
+                },
+                cachedItems = keptFromCache
             )
         ).take(FeedCacheStore.MAX_ITEMS)
 
@@ -108,56 +124,112 @@ class NewsRepository(context: Context) {
     }
 
     private fun isTooOld(item: NewsItem, now: Long): Boolean {
+        if (!item.publishedAtVerified) return false
         val published = item.publishedAtMillis ?: return false
         return now - published > MAX_ITEM_AGE_MILLIS
+    }
+
+    /**
+     * Se a homepage não trouxe data confiável nesta coleta, reaproveita
+     * apenas uma data verificada já salva para a mesma URL. Nunca usa
+     * horário de coleta/cache como se fosse publicação.
+     */
+    private fun mergeVerifiedCachedDate(item: NewsItem, cached: NewsItem?): NewsItem {
+        if (item.publishedAtVerified && item.publishedAtMillis != null) return item
+        val cachedDate = cached?.publishedAtMillis
+            ?.takeIf { cached.publishedAtVerified }
+            ?: return item.copy(publishedAtMillis = null, publishedAtVerified = false)
+        return item.copy(
+            publishedAtMillis = cachedDate,
+            publishedAtVerified = true
+        )
     }
 
     private fun sourcesSignature(sources: List<SourceConfig>): String =
         sources.joinToString("|") { "${it.name}@${it.homepageUrl}" }.hashCode().toString()
 
     /**
-     * Lista cronológica misturada (referência: newsrss): mais recentes
-     * primeiro, no máximo 2 seguidas da mesma fonte quando há outra fonte
-     * dentro de uma janela de 30 minutos. Itens sem horário são ancorados
-     * logo abaixo do item datado mais novo do lote, preservando a ordem de
-     * destaque da homepage — a data inferida serve só para ordenar e não é
-     * exibida como se fosse o horário real da matéria.
+     * Ordena pelo destaque atual da homepage, não por um relógio inventado.
+     *
+     * - Itens frescos da homepage mandam no topo, intercalados pela
+     *   posição do card em cada portal (posição 0 de cada fonte, depois
+     *   posição 1 etc.). Item sem data confiável mantém esse destaque,
+     *   sem ganhar horário nem recência artificial.
+     * - Data verificada recente dá só um pequeno empurrão dentro da
+     *   vizinhança de destaque; ela não transforma cache/fallback em
+     *   manchete principal.
+     * - Fallback e cache de fonte que falhou entram com penalidade de
+     *   posição, para não dominarem o topo.
+     * - Evita mais de 2 seguidas da mesma fonte quando há alternativa
+     *   próxima na ordem já calculada.
      */
-    private fun arrangeFeed(items: List<NewsItem>): List<NewsItem> {
-        if (items.size < 2) return items
-        val anchor = items.mapNotNull { it.publishedAtMillis }.maxOrNull()
-            ?: System.currentTimeMillis()
-        var undatedOffset = 0L
-        val effectiveTime = items.associate { item ->
-            val time = item.publishedAtMillis ?: run {
-                undatedOffset += 1
-                anchor - undatedOffset * 60_000L
-            }
-            item.link to time
-        }
-        val remaining = items.sortedWith(
-            compareByDescending<NewsItem> { effectiveTime[it.link] ?: 0L }
-                .thenBy { it.position }
-        ).toMutableList()
-        val arranged = ArrayList<NewsItem>(remaining.size)
+    private fun arrangeFeed(
+        homepageItems: List<NewsItem>,
+        fallbackItems: List<NewsItem>,
+        cachedItems: List<NewsItem>
+    ): List<NewsItem> {
+        val now = System.currentTimeMillis()
+        val ranked = (
+            homepageItems.map { RankedItem(it, originPenalty = 0, minRank = 0) } +
+                fallbackItems.map {
+                    RankedItem(it, originPenalty = FALLBACK_RANK_PENALTY, minRank = 2)
+                } +
+                cachedItems.map {
+                    RankedItem(it, originPenalty = CACHE_RANK_PENALTY, minRank = 5)
+                }
+            )
+            .distinctBy { it.item.link }
+            .sortedWith(
+                compareBy<RankedItem> { it.effectiveRank(now) }
+                    .thenBy { it.originPenalty }
+                    .thenBy { it.item.position }
+                    .thenByDescending { it.verifiedPublishedAt() ?: Long.MIN_VALUE }
+                    .thenBy { it.item.sourceName }
+            )
+            .toMutableList()
+
+        val arranged = ArrayList<NewsItem>(ranked.size)
         var lastSource: String? = null
         var streak = 0
-        while (remaining.isNotEmpty()) {
-            val newest = effectiveTime[remaining.first().link] ?: 0L
+        while (ranked.isNotEmpty()) {
             var pick = 0
             if (streak >= MAX_CONSECUTIVE_SAME_SOURCE) {
-                val alternative = remaining.indexOfFirst { candidate ->
-                    candidate.sourceName != lastSource &&
-                        newest - (effectiveTime[candidate.link] ?: 0L) <= INTERLEAVE_WINDOW_MILLIS
-                }
+                val alternative = ranked
+                    .take(MAX_STREAK_LOOKAHEAD)
+                    .indexOfFirst { it.item.sourceName != lastSource }
                 if (alternative > 0) pick = alternative
             }
-            val chosen = remaining.removeAt(pick)
+            val chosen = ranked.removeAt(pick).item
             streak = if (chosen.sourceName == lastSource) streak + 1 else 1
             lastSource = chosen.sourceName
             arranged += chosen
         }
         return arranged
+    }
+
+    private data class RankedItem(
+        val item: NewsItem,
+        val originPenalty: Int,
+        val minRank: Int
+    ) {
+        fun verifiedPublishedAt(): Long? =
+            item.publishedAtMillis.takeIf { item.publishedAtVerified }
+
+        fun effectiveRank(now: Long): Int {
+            val position = item.position.coerceIn(0, MAX_RANK_POSITION)
+            val publishedAt = verifiedPublishedAt()
+            val recencyBonus = if (publishedAt == null) {
+                0
+            } else {
+                when (val age = now - publishedAt) {
+                    in 0..ONE_HOUR_MILLIS -> 4
+                    in 0..SIX_HOURS_MILLIS -> 2
+                    in 0..ONE_DAY_MILLIS -> 1
+                    else -> 0
+                }
+            }
+            return maxOf(minRank, position + originPenalty - recencyBonus)
+        }
     }
 
     private suspend fun fetchSource(config: SourceConfig): SourceOutcome {
@@ -235,7 +307,13 @@ class NewsRepository(context: Context) {
         private const val REQUEST_SPACING_MILLIS = 450L
         private const val RETRY_DELAY_MILLIS = 1_100L
         private const val MAX_CONSECUTIVE_SAME_SOURCE = 2
-        private const val INTERLEAVE_WINDOW_MILLIS = 30 * 60 * 1000L
+        private const val MAX_STREAK_LOOKAHEAD = 16
+        private const val MAX_RANK_POSITION = 120
+        private const val FALLBACK_RANK_PENALTY = 3
+        private const val CACHE_RANK_PENALTY = 6
+        private const val ONE_HOUR_MILLIS = 60L * 60 * 1000
+        private const val SIX_HOURS_MILLIS = 6L * 60 * 60 * 1000
+        private const val ONE_DAY_MILLIS = 24L * 60 * 60 * 1000
         private const val MAX_ITEM_AGE_MILLIS = 7L * 24 * 60 * 60 * 1000
     }
 }

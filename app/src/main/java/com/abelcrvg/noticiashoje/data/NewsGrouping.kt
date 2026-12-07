@@ -54,8 +54,8 @@ private fun isSameStory(a: Prepared, b: Prepared): Boolean {
     if (a.item.sourceName.equals(b.item.sourceName, ignoreCase = true)) return false
     if (a.item.link == b.item.link) return true
 
-    val timeA = a.item.publishedAtMillis
-    val timeB = b.item.publishedAtMillis
+    val timeA = a.item.publishedAtMillis.takeIf { a.item.publishedAtVerified }
+    val timeB = b.item.publishedAtMillis.takeIf { b.item.publishedAtVerified }
     if (timeA != null && timeB != null &&
         abs(timeA - timeB) > MAX_WINDOW_MILLIS
     ) {

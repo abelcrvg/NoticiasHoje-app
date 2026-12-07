@@ -175,7 +175,8 @@ internal fun NewsItem.toJson(): JSONObject = JSONObject()
     .put("category", category.name)
     .put("summary", summary)
     .put("image", imageUrl ?: "")
-    .put("publishedAt", publishedAtMillis ?: 0L)
+    .put("publishedAt", publishedAtMillis?.takeIf { publishedAtVerified } ?: 0L)
+    .put("publishedAtVerified", publishedAtVerified && publishedAtMillis != null)
     .put("position", position)
     .put("fromFallback", fromFallback)
 
@@ -190,7 +191,13 @@ internal fun newsItemFromJson(obj: JSONObject): NewsItem? {
             .getOrDefault(Category.GERAL),
         summary = obj.optString("summary"),
         imageUrl = obj.optString("image").takeIf { it.isNotBlank() },
-        publishedAtMillis = obj.optLong("publishedAt", 0L).takeIf { it > 0 },
+        // Cache/listas de versões antigas não têm provenance: a data
+        // salva podia vir da URL, de dateModified ou de associação
+        // errada, então é descartada em vez de exibida.
+        publishedAtMillis = obj.optLong("publishedAt", 0L)
+            .takeIf { it > 0 && obj.optBoolean("publishedAtVerified", false) },
+        publishedAtVerified = obj.optBoolean("publishedAtVerified", false) &&
+            obj.optLong("publishedAt", 0L) > 0,
         position = obj.optInt("position", Int.MAX_VALUE),
         fromFallback = obj.optBoolean("fromFallback", false)
     )
@@ -270,7 +277,14 @@ class FeedCacheStore(context: Context) {
             CachedFeed(
                 items = List(array.length()) { i -> newsItemFromJson(array.getJSONObject(i)) }
                     .filterNotNull(),
-                fetchedAtMillis = obj.optLong("fetchedAt", 0L),
+                // Schema antigo: mantém os itens para leitura offline,
+                // mas força nova varredura da homepage na abertura em
+                // vez de tratar o cache como recém-atualizado.
+                fetchedAtMillis = if (obj.optInt("schemaVersion", 1) >= SCHEMA_VERSION) {
+                    obj.optLong("fetchedAt", 0L)
+                } else {
+                    0L
+                },
                 sourcesSignature = obj.optString("signature")
             )
         }.getOrNull()?.takeIf { it.items.isNotEmpty() }
@@ -280,6 +294,7 @@ class FeedCacheStore(context: Context) {
         val array = JSONArray()
         for (item in items.take(MAX_ITEMS)) array.put(item.toJson())
         val obj = JSONObject()
+            .put("schemaVersion", SCHEMA_VERSION)
             .put("items", array)
             .put("fetchedAt", fetchedAtMillis)
             .put("signature", sourcesSignature)
@@ -288,6 +303,7 @@ class FeedCacheStore(context: Context) {
 
     companion object {
         const val MAX_ITEMS = 300
+        private const val SCHEMA_VERSION = 2
         private const val KEY = "feed"
     }
 }
@@ -360,7 +376,8 @@ internal fun ArticleContent.toJson(): JSONObject {
         .put("subtitle", subtitle ?: "")
         .put("source", sourceName)
         .put("author", author ?: "")
-        .put("publishedAt", publishedAtMillis ?: 0L)
+        .put("publishedAt", publishedAtMillis?.takeIf { publishedAtVerified } ?: 0L)
+        .put("publishedAtVerified", publishedAtVerified && publishedAtMillis != null)
         .put("image", imageUrl ?: "")
         .put("imageCaption", imageCaption ?: "")
         .put("originalUrl", originalUrl)
@@ -394,7 +411,10 @@ internal fun articleContentFromJson(obj: JSONObject): ArticleContent {
         subtitle = obj.optString("subtitle").takeIf { it.isNotBlank() },
         sourceName = obj.optString("source"),
         author = obj.optString("author").takeIf { it.isNotBlank() },
-        publishedAtMillis = obj.optLong("publishedAt", 0L).takeIf { it > 0 },
+        publishedAtMillis = obj.optLong("publishedAt", 0L)
+            .takeIf { it > 0 && obj.optBoolean("publishedAtVerified", false) },
+        publishedAtVerified = obj.optBoolean("publishedAtVerified", false) &&
+            obj.optLong("publishedAt", 0L) > 0,
         imageUrl = obj.optString("image").takeIf { it.isNotBlank() },
         imageCaption = obj.optString("imageCaption").takeIf { it.isNotBlank() },
         blocks = blocks,

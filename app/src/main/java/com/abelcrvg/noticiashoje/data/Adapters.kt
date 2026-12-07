@@ -10,8 +10,10 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
 import java.nio.charset.Charset
+import java.text.ParsePosition
 import java.text.SimpleDateFormat
 import java.util.Locale
+import java.util.TimeZone
 
 /**
  * Adaptadores de fonte.
@@ -31,7 +33,7 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.3.1 (prototipo Android; leitor nativo com atribuicao da fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.3.2 (prototipo Android; leitor nativo com atribuicao da fonte)"
 
 internal fun httpGet(url: String, accept: String): String {
     val connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -101,24 +103,74 @@ internal fun decodeEntities(text: String): String {
     return result
 }
 
-internal fun parseDateToMillis(raw: String?): Long? {
+/**
+ * Interpreta somente uma data de publicação confiável.
+ *
+ * Exige hora e fuso/offset explícitos (ISO 8601 ou RFC 822) e consome a
+ * string inteira. Data sem hora, sem fuso, inferida da URL ou apenas de
+ * atualização não vira horário de postagem: retorna null e a UI omite o
+ * campo. O resultado é epoch millis; a formatação usa o fuso do aparelho.
+ */
+internal fun parseReliablePublishedAtMillis(
+    raw: String?,
+    nowMillis: Long = System.currentTimeMillis()
+): Long? {
     if (raw.isNullOrBlank()) return null
-    val value = raw.trim()
+    var value = raw.trim()
+
+    // Alguns JSONs de homepage trazem epoch em segundos/millis. Só aceita
+    // tamanhos inequívocos e dentro de uma faixa plausível.
+    if (value.all { it.isDigit() } && value.length in listOf(10, 13)) {
+        val epoch = value.toLongOrNull() ?: return null
+        val millis = if (value.length == 10) epoch * 1_000L else epoch
+        return millis.takeIf { isPlausiblePublishedAt(it, nowMillis) }
+    }
+
+    // Normaliza frações ISO com mais de 3 dígitos para milissegundos.
+    value = Regex("""^(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})\.(\d+)(.*)$""")
+        .replace(value) { match ->
+            val fraction = match.groupValues[2].take(3).padEnd(3, '0')
+            "${match.groupValues[1]}.$fraction${match.groupValues[3]}"
+        }
+
     val patterns = listOf(
         "EEE, dd MMM yyyy HH:mm:ss Z",
         "EEE, dd MMM yyyy HH:mm:ss zzz",
+        "dd MMM yyyy HH:mm:ss Z",
+        "dd MMM yyyy HH:mm:ss zzz",
         "yyyy-MM-dd'T'HH:mm:ss.SSSXXX",
         "yyyy-MM-dd'T'HH:mm:ssXXX",
-        "yyyy-MM-dd'T'HH:mm:ss",
-        "yyyy-MM-dd HH:mm:ss"
+        "yyyy-MM-dd'T'HH:mm:ss.SSSXX",
+        "yyyy-MM-dd'T'HH:mm:ssXX",
+        "yyyy-MM-dd'T'HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd'T'HH:mm:ss'Z'",
+        "yyyy-MM-dd HH:mm:ss.SSSXXX",
+        "yyyy-MM-dd HH:mm:ssXXX",
+        "yyyy-MM-dd HH:mm:ss.SSSXX",
+        "yyyy-MM-dd HH:mm:ssXX",
+        "yyyy-MM-dd HH:mm:ss.SSS'Z'",
+        "yyyy-MM-dd HH:mm:ss'Z'"
     )
     for (pattern in patterns) {
-        runCatching {
-            return SimpleDateFormat(pattern, Locale.US).parse(value)?.time
+        val formatter = SimpleDateFormat(pattern, Locale.US).apply {
+            isLenient = false
+            if (pattern.endsWith("'Z'")) timeZone = TimeZone.getTimeZone("UTC")
+        }
+        val position = ParsePosition(0)
+        val parsed = runCatching { formatter.parse(value, position) }.getOrNull()
+        if (parsed != null && position.index == value.length) {
+            return parsed.time.takeIf { isPlausiblePublishedAt(it, nowMillis) }
         }
     }
     return null
 }
+
+private fun isPlausiblePublishedAt(millis: Long, nowMillis: Long): Boolean =
+    millis >= MIN_PLAUSIBLE_PUBLISHED_AT_MILLIS &&
+        millis <= nowMillis + MAX_FUTURE_PUBLISHED_SKEW_MILLIS
+
+private const val MIN_PLAUSIBLE_PUBLISHED_AT_MILLIS = 946_684_800_000L // 2000-01-01 UTC
+private const val MAX_FUTURE_PUBLISHED_SKEW_MILLIS = 15L * 60 * 1000
 
 internal fun inferCategory(url: String, fallback: Category): Category {
     val path = runCatching { URI(url).path?.lowercase() ?: "" }.getOrDefault("")
@@ -140,23 +192,31 @@ internal fun inferCategory(url: String, fallback: Category): Category {
  * Varredura da homepage.
  *
  * Ordem de extração:
- * 1. JSON estruturado embutido na página (JSON-LD e __NEXT_DATA__), quando existe;
- * 2. cards/links (<a>) da página inicial, na ordem em que aparecem (destaque).
+ * 1. cards/links (<a>) visíveis da página inicial, na ordem em que
+ *    aparecem (destaque editorial atual);
+ * 2. JSON estruturado embutido na página (JSON-LD e __NEXT_DATA__), para
+ *    completar metadados do mesmo card e acrescentar itens não capturados
+ *    como âncora, sem passar na frente dos destaques visíveis.
  */
 class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
 
     override suspend fun fetch(): List<NewsItem> {
         val html = httpGet(config.homepageUrl, "text/html,application/xhtml+xml")
         val items = mutableListOf<NewsItem>()
-        items += extractFromEmbeddedJson(html)
         items += extractFromAnchors(html)
+        items += extractFromEmbeddedJson(html)
         val deduped = dedupe(items)
         if (deduped.isEmpty()) {
             throw EmptySourceException("Nenhuma manchete reconhecida na página inicial")
         }
         // Mesma foto em várias manchetes = módulo genérico/recomendado,
-        // não a imagem de cada matéria.
-        return clearRepeatedCardImages(deduped).take(MAX_ITEMS)
+        // não a imagem de cada matéria. A posição final é sequencial na
+        // ordem extraída da homepage (âncoras visíveis primeiro; JSON só
+        // enriquece/complementa), preservando o destaque editorial sem
+        // inventar recência para itens sem data confiável.
+        return clearRepeatedCardImages(deduped)
+            .take(MAX_ITEMS)
+            .mapIndexed { index, item -> item.copy(position = index) }
     }
 
     private fun dedupe(items: List<NewsItem>): List<NewsItem> {
@@ -167,10 +227,16 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                 byLink[item.link] = item
             } else {
                 // Mantém a primeira ocorrência (maior destaque) e completa lacunas.
+                val verifiedDate = when {
+                    existing.publishedAtVerified -> existing.publishedAtMillis
+                    item.publishedAtVerified -> item.publishedAtMillis
+                    else -> null
+                }
                 byLink[item.link] = existing.copy(
                     summary = existing.summary.ifBlank { item.summary },
                     imageUrl = existing.imageUrl ?: item.imageUrl,
-                    publishedAtMillis = existing.publishedAtMillis ?: item.publishedAtMillis
+                    publishedAtMillis = verifiedDate,
+                    publishedAtVerified = verifiedDate != null
                 )
             }
         }
@@ -210,7 +276,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
         return runCatching { URI(config.homepageUrl).resolve(clean).toString() }.getOrNull()
     }
 
-    // ---- 1) JSON embutido -------------------------------------------------
+    // ---- JSON embutido (enriquecimento/complemento) -----------------------
 
     private fun extractFromEmbeddedJson(html: String): List<NewsItem> {
         val found = mutableListOf<NewsItem>()
@@ -240,6 +306,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                     val resolved = resolve(url)
                     val cleanTitle = stripHtml(title)
                     if (resolved != null && cleanTitle.length >= MIN_TITLE && isArticleUrl(resolved)) {
+                        val publishedAt = trustedJsonPublishedAt(node)
                         out += NewsItem(
                             title = cleanTitle,
                             link = canonicalUrl(resolved),
@@ -247,9 +314,8 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                             category = inferCategory(resolved, config.defaultCategory),
                             summary = stripHtml(node.optString("description")),
                             imageUrl = trustedJsonImage(node, cleanTitle),
-                            publishedAtMillis = parseDateToMillis(
-                                node.optString("datePublished").ifBlank { node.optString("dateModified") }
-                            )
+                            publishedAtMillis = publishedAt,
+                            publishedAtVerified = publishedAt != null
                         )
                     }
                 }
@@ -260,6 +326,36 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                 for (i in 0 until node.length()) collectFromJson(node.opt(i), out)
             }
         }
+    }
+
+    /**
+     * Data do JSON só quando é campo explícito de publicação no mesmo
+     * objeto do título/URL. Objetos de lista/página podem carregar a data
+     * de um destaque ou da própria página; dateModified/updatedAt nunca
+     * são tratados como postagem.
+     */
+    private fun trustedJsonPublishedAt(node: JSONObject): Long? {
+        val type = node.optString("@type").lowercase()
+        if (listOf(
+                "itemlist", "collectionpage", "webpage", "website",
+                "breadcrumblist", "organization", "person"
+            ).any { it in type }
+        ) {
+            return null
+        }
+        if (node.has("itemListElement")) return null
+        for (key in listOf(
+            "datePublished", "publishedAt", "published_at",
+            "publishDate", "publicationDate"
+        )) {
+            val raw = when (val value = node.opt(key)) {
+                is String -> value
+                is Number -> value.toString()
+                else -> null
+            }
+            parseReliablePublishedAtMillis(raw)?.let { return it }
+        }
+        return null
     }
 
     /**
@@ -319,7 +415,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
         return null
     }
 
-    // ---- 2) Cards/links da homepage ---------------------------------------
+    // ---- Cards/links visíveis da homepage ---------------------------------
 
     private fun extractFromAnchors(html: String): List<NewsItem> {
         val anchorRegex = Regex(
@@ -376,8 +472,18 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                     isPromotionalImageUrl(candidate) ||
                     imageAltLooksLikeOtherHeadline(imgAlt, title)
             }
-            val publishedAt = timeRegex.find(inner)?.groupValues?.get(1)?.let { parseDateToMillis(it) }
-                ?: dateFromUrl(resolved)
+            val datetimeValues = timeRegex.findAll(inner)
+                .map { it.groupValues[1] }
+                .distinct()
+                .toList()
+            // Só confia no <time> do próprio card quando a associação é
+            // inequívoca. Sem hora/fuso explícitos, ou com vários tempos
+            // num módulo agregado, o card fica sem horário.
+            val publishedAt = if (headings.size <= 1 && datetimeValues.size == 1) {
+                parseReliablePublishedAtMillis(datetimeValues.single())
+            } else {
+                null
+            }
 
             items += NewsItem(
                 title = title,
@@ -387,19 +493,12 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                 summary = summary,
                 imageUrl = imageUrl,
                 publishedAtMillis = publishedAt,
+                publishedAtVerified = publishedAt != null,
                 position = position++
             )
             if (items.size >= MAX_ITEMS * 2) break
         }
         return items
-    }
-
-    /** Portais como UOL/G1 expõem a data de publicação no caminho da URL. */
-    private fun dateFromUrl(url: String): Long? {
-        val match = Regex("""/(20\d{2})/(\d{2})/(\d{2})/""").find(url) ?: return null
-        return parseDateToMillis(
-            "${match.groupValues[1]}-${match.groupValues[2]}-${match.groupValues[3]} 00:00:00"
-        )
     }
 
     private fun extractImageUrl(imgAttrs: String): String? {
@@ -492,7 +591,7 @@ class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                             "title" -> title += text
                             "link" -> if (link.isBlank()) link += text
                             "description", "summary" -> description += text
-                            "pubdate", "published", "updated" -> pubDate += text
+                            "pubdate", "published", "dc:date" -> pubDate += text
                         }
                     }
                 }
@@ -504,6 +603,7 @@ class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                             .trim()
                         val cleanLink = canonicalUrl(decodeEntities(link.trim()))
                         if (cleanTitle.isNotBlank() && cleanLink.startsWith("http")) {
+                            val publishedAt = parseReliablePublishedAtMillis(pubDate)
                             items += NewsItem(
                                 title = cleanTitle,
                                 link = cleanLink,
@@ -511,7 +611,8 @@ class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                                 category = inferCategory(cleanLink, config.defaultCategory),
                                 summary = stripHtml(description).take(280),
                                 imageUrl = image?.takeUnless { isPromotionalImageUrl(it) },
-                                publishedAtMillis = parseDateToMillis(pubDate),
+                                publishedAtMillis = publishedAt,
+                                publishedAtVerified = publishedAt != null,
                                 position = position++,
                                 fromFallback = true
                             )

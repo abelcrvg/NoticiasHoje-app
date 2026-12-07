@@ -29,14 +29,20 @@ quando inferível pela URL e horário quando presente na página.
 
 Ordem de extração em cada homepage:
 
-1. **JSON estruturado embutido** na própria página (JSON-LD e `__NEXT_DATA__`),
-   quando existe;
-2. **Cards/links (`<a>`) da página inicial**, na ordem em que aparecem —
-   essa ordem é o destaque editorial da homepage.
+1. **Cards/links (`<a>`) visíveis da página inicial**, na ordem em que
+   aparecem — essa ordem é o destaque editorial atual da homepage;
+2. **JSON estruturado embutido** na própria página (JSON-LD e
+   `__NEXT_DATA__`), para completar metadados do mesmo card e acrescentar
+   itens não capturados como âncora, sem passar na frente dos destaques
+   visíveis.
 
-Os itens são deduplicados por URL canônica (sem parâmetros de rastreio) e
-ordenados por recência quando há horário, mantendo a ordem de destaque da
-homepage como critério seguinte.
+Os itens são deduplicados por URL canônica (sem parâmetros de rastreio).
+A lista prioriza o destaque atual da homepage: itens frescos dos cards
+entram intercalados pela posição em cada portal. Horário só aparece
+quando há data de publicação confiável da própria matéria/card, com
+hora e fuso/offset explícitos; sem isso, o campo é omitido. Data da URL,
+data de atualização/modificação, horário de coleta e horário do cache
+nunca são mostrados como postagem.
 
 RSS, sitemap e Google News RSS são apenas **fallback**: só entram quando a
 varredura da homepage daquela fonte falha, é bloqueada ou não rende itens
@@ -51,11 +57,12 @@ das fontes que falharam continuam visíveis.
 Regras de caminho por fonte (adaptadas dos crawlers do newsrss): G1 e ge só
 aceitam URLs com `/noticia/`; UOL exclui blogs, colunas e opinião; TecMundo
 exclui a seção Voxel e Voxel só aceita caminhos com `/voxel/`; IGN exclui
-tags, vídeos e listas. Quando o card não traz horário, a data é inferida do
-caminho da URL (UOL/G1) e, na lista, itens sem horário são ancorados logo
-abaixo do item datado mais novo só para ordenação. A lista é cronológica e
-misturada: no máximo 2 notícias seguidas da mesma fonte quando há outra
-fonte dentro de uma janela de 30 minutos.
+tags, vídeos e listas. Quando o card não traz horário confiável, ele
+continua na posição de destaque da homepage, mas sem horário exibido e
+sem recência artificial. Fallback e cache de fonte que falhou entram
+com penalidade de posição para não dominarem o topo; cache de fonte que
+respondeu não volta para a lista principal. A lista evita mais de 2
+notícias seguidas da mesma fonte quando há alternativa próxima.
 
 ### Leitor nativo
 
@@ -124,8 +131,10 @@ Observações sobre as fontes novas:
 
 ## O que o protótipo já faz
 
-- Lista de manchetes recentes com imagem de capa (quando a homepage oferece),
-  fonte, categoria e horário.
+- Lista de manchetes da homepage com imagem de capa (quando a homepage
+  oferece), fonte, categoria e horário apenas quando a publicação é
+  verificável (tempo relativo nas primeiras 24h; depois, data/hora no
+  fuso do aparelho).
 - Filtro por categoria (Geral, Esportes, Brasil, Mundo, Tecnologia, Jogos)
   e por fonte.
 - Busca por texto no título, resumo e fonte.
@@ -133,9 +142,12 @@ Observações sobre as fontes novas:
 - Cache persistente do feed no aparelho: ao abrir, as últimas manchetes
   aparecem imediatamente e a varredura só roda de novo se o cache tiver
   mais de 20 minutos, se atualizar manualmente ou se as fontes mudarem.
-  Itens novos são mesclados com os salvos (deduplicados por URL canônica,
-  no máximo 300 itens, descartando datados com mais de 7 dias); offline,
-  o app mostra o último feed carregado.
+  Ao atualizar, itens frescos da homepage têm prioridade; cache só
+  complementa fonte que falhou por completo (deduplicado por URL
+  canônica, no máximo 300 itens, descartando datados verificados com
+  mais de 7 dias). Datas salvas por versões antigas sem provenance são
+  descartadas e o cache antigo força nova varredura; offline, o app
+  mostra o último feed carregado sem inventar horário novo.
 - Leitor nativo: título, subtítulo, autor, data, imagem principal,
   parágrafos, subtítulos, citações, listas e imagens internas extraídos da
   matéria e exibidos na interface do app, com atribuição da fonte e botão
@@ -211,8 +223,9 @@ Observações sobre as fontes novas:
   revise os termos de uso e o `robots.txt` de cada portal.
 - A extração por cards é heurística: mudanças no HTML das homepages podem
   exigir ajuste nos adaptadores (`data/Adapters.kt`).
-- Horário e resumo nem sempre estão presentes nos cards da homepage; nesses
-  casos o app mostra só o que conseguiu extrair.
+- Horário confiável e resumo nem sempre estão presentes nos cards da
+  homepage; nesses casos o app omite o horário e mostra só o que
+  conseguiu extrair com segurança.
 - Fontes personalizadas usam o adaptador genérico: sites muito dinâmicos
   (conteúdo só via JavaScript) ou com bloqueio podem não render manchetes;
   nesse caso a fonte mostra erro isolado, sem derrubar o feed.

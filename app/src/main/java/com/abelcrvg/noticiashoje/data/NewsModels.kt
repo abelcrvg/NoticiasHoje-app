@@ -37,6 +37,10 @@ data class SourceConfig(
     val defaultCategory: Category,
     /** Se definido, só aceita links cujo caminho começa com este prefixo. */
     val requiredPathPrefix: String? = null,
+    /** Se definido, só aceita links cujo caminho contém este trecho (ex.: "/noticia/"). */
+    val requiredPathContains: String? = null,
+    /** Trechos de caminho rejeitados (blogs, colunas, tags, vídeos etc.). */
+    val excludedPathFragments: List<String> = emptyList(),
     /** RSS usado apenas se a varredura da homepage falhar ou vier vazia. */
     val fallbackRssUrl: String? = null,
     val fallbackLabel: String? = null
@@ -56,3 +60,27 @@ data class NewsResult(
 ) {
     val failedSources: List<SourceOutcome> get() = outcomes.filter { it.error != null }
 }
+
+/** Blocos do leitor nativo, na ordem editorial da matéria. */
+sealed interface ArticleBlock {
+    data class Paragraph(val text: String) : ArticleBlock
+    data class Heading(val text: String, val level: Int = 2) : ArticleBlock
+    data class Quote(val text: String) : ArticleBlock
+    data class ListBlock(val items: List<String>, val ordered: Boolean = false) : ArticleBlock
+    data class Image(val url: String, val caption: String? = null) : ArticleBlock
+}
+
+/** Matéria extraída para leitura nativa dentro do app. */
+data class ArticleContent(
+    val title: String,
+    val subtitle: String?,
+    val sourceName: String,
+    val author: String?,
+    val publishedAtMillis: Long?,
+    val imageUrl: String?,
+    val imageCaption: String?,
+    val blocks: List<ArticleBlock>,
+    val originalUrl: String,
+    /** Aviso quando o conteúdo público parece parcial/restrito. */
+    val note: String? = null
+)

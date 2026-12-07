@@ -17,6 +17,7 @@ object NewsSources {
             homepageUrl = "https://g1.globo.com/",
             hostSuffixes = listOf("g1.globo.com"),
             defaultCategory = Category.GERAL,
+            requiredPathContains = "/noticia/",
             fallbackRssUrl = "https://g1.globo.com/rss/g1/",
             fallbackLabel = "RSS do G1"
         ),
@@ -25,6 +26,9 @@ object NewsSources {
             homepageUrl = "https://noticias.uol.com.br/",
             hostSuffixes = listOf("uol.com.br"),
             defaultCategory = Category.GERAL,
+            excludedPathFragments = listOf(
+                "/blog/", "/colunas/", "/coluna/", "/opiniao/", "/videos/", "/podcasts/"
+            ),
             fallbackRssUrl = "https://rss.uol.com.br/feed/noticias.xml",
             fallbackLabel = "RSS do UOL Notícias"
         ),
@@ -59,6 +63,7 @@ object NewsSources {
             homepageUrl = "https://ge.globo.com/",
             hostSuffixes = listOf("ge.globo.com"),
             defaultCategory = Category.ESPORTES,
+            requiredPathContains = "/noticia/",
             // Não foi encontrado um RSS direto confiável do ge; o fallback
             // é a consulta pública do Google News restrita ao domínio.
             fallbackRssUrl = "https://news.google.com/rss/search?q=site%3Age.globo.com&hl=pt-BR&gl=BR&ceid=BR%3Apt-419",
@@ -93,6 +98,7 @@ object NewsSources {
             hostSuffixes = listOf("estadao.com.br", "tecmundo.com.br"),
             defaultCategory = Category.TECNOLOGIA,
             requiredPathPrefix = "/tecmundo",
+            excludedPathFragments = listOf("/voxel/", "/videos/", "/galeria/"),
             fallbackRssUrl = "https://news.google.com/rss/search?q=site%3Aestadao.com.br%2Ftecmundo&hl=pt-BR&gl=BR&ceid=BR%3Apt-419",
             fallbackLabel = "Google News (site:estadao.com.br/tecmundo)"
         ),
@@ -103,6 +109,9 @@ object NewsSources {
             homepageUrl = "https://br.ign.com/",
             hostSuffixes = listOf("ign.com"),
             defaultCategory = Category.JOGOS,
+            excludedPathFragments = listOf(
+                "/tag/", "/autor/", "/videos/", "/video/", "/podcasts/", "/listas/"
+            ),
             fallbackRssUrl = "https://br.ign.com/feed.xml",
             fallbackLabel = "RSS do IGN Brasil"
         ),
@@ -122,6 +131,8 @@ object NewsSources {
             homepageUrl = "https://www.tecmundo.com.br/voxel",
             hostSuffixes = listOf("tecmundo.com.br", "estadao.com.br"),
             defaultCategory = Category.JOGOS,
+            requiredPathContains = "/voxel/",
+            excludedPathFragments = listOf("/videos/", "/galeria/", "/lista/"),
             fallbackRssUrl = "https://news.google.com/rss/search?q=site%3Atecmundo.com.br%2Fvoxel&hl=pt-BR&gl=BR&ceid=BR%3Apt-419",
             fallbackLabel = "Google News (site:tecmundo.com.br/voxel)"
         )

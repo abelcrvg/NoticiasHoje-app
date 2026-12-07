@@ -1,8 +1,17 @@
 # Notícias Hoje (protótipo)
 
 Aplicativo Android que varre as **páginas iniciais públicas** de portais de
-notícias e mostra as manchetes em um só lugar, com leitura da matéria
-original dentro do app.
+notícias e mostra as manchetes em um só lugar. Ao tocar numa notícia, ela é
+lida **nativamente dentro do app** — título, subtítulo, autor, data, imagem
+e texto na interface do Notícias Hoje, sem abrir o site do portal numa aba
+ou WebView.
+
+A proposta segue a referência do app anterior do Abel, `abelcrvg/newsrss`
+(apesar do nome, não é sobre RSS: é leitura nativa), mas de forma enxuta e
+limpa, sem a complexidade que gerava problemas lá: nada de Supabase,
+background worker, tradução, clusterização ou cliente web. Só varredura de
+homepages, lista cronológica misturada, leitor nativo, cache local simples
+e favoritos.
 
 **Nome provisório:** Notícias Hoje
 **Pacote:** `com.abelcrvg.noticiashoje`
@@ -30,6 +39,41 @@ homepage como critério seguinte.
 RSS, sitemap e Google News RSS são apenas **fallback**: só entram quando a
 varredura da homepage daquela fonte falha, é bloqueada ou não rende itens
 aproveitáveis. Quando o fallback é usado, a tela avisa.
+
+Regras de caminho por fonte (adaptadas dos crawlers do newsrss): G1 e ge só
+aceitam URLs com `/noticia/`; UOL exclui blogs, colunas e opinião; TecMundo
+exclui a seção Voxel e Voxel só aceita caminhos com `/voxel/`; IGN exclui
+tags, vídeos e listas. Quando o card não traz horário, a data é inferida do
+caminho da URL (UOL/G1) e, na lista, itens sem horário são ancorados logo
+abaixo do item datado mais novo só para ordenação. A lista é cronológica e
+misturada: no máximo 2 notícias seguidas da mesma fonte quando há outra
+fonte dentro de uma janela de 30 minutos.
+
+### Leitor nativo
+
+Ao abrir uma notícia, o app baixa a página da matéria e extrai o conteúdo
+principal para a própria interface (Jetpack Compose), em camadas:
+
+1. **JSON-LD** da matéria (`articleBody`, `headline`, `description`,
+   `image`, `datePublished`, `author`), quando o portal publica;
+2. **Metadados Open Graph/Twitter** e seletores de subtítulo/autor
+   (título, resumo, imagem, autor e data);
+3. **Heurística de HTML** com Jsoup: seletores de corpo conhecidos por
+   portal (ex.: `content-text` no G1/ge, `article-body` no UOL) e, no
+   genérico, o contêiner `article`/`main` com maior densidade de texto,
+   coletando parágrafos, subtítulos (h2/h3), citações, listas e imagens
+   internas em ordem, removendo menus, anúncios, relacionados,
+   compartilhar, comentários e textos repetidos ou curtos demais.
+
+O corpo exibido é o mais completo entre JSON-LD e heurística; os demais
+campos são completados entre as camadas. A tela mostra fonte, título,
+subtítulo, autor/data, imagem principal com legenda quando houver, barra
+de progresso de leitura e tipografia confortável nos temas claro/escuro,
+com um botão discreto **Ver original** para abrir a matéria no navegador.
+Se a extração falhar ou vier curta demais, a tela mostra o erro com opção
+de tentar de novo e de abrir o original — sem cair para a página do portal
+como experiência principal. O artigo extraído fica em cache curto em
+memória (30 minutos) só para leitura no aparelho.
 
 ### Fontes iniciais
 
@@ -79,9 +123,10 @@ Observações sobre as fontes novas:
 - Busca por texto no título, resumo e fonte.
 - Atualização manual (botão no topo), com cache em memória de 10 minutos e
   requisições espaçadas entre fontes.
-- Tela de leitura com resumo (quando a homepage/feed fornece), fonte e link
-  original sempre visíveis, e a matéria completa aberta em WebView dentro
-  do app. Também dá para compartilhar e abrir no navegador.
+- Leitor nativo: título, subtítulo, autor, data, imagem principal,
+  parágrafos, subtítulos, citações, listas e imagens internas extraídos da
+  matéria e exibidos na interface do app, com atribuição da fonte e botão
+  discreto "Ver original". Também dá para favoritar e compartilhar.
 - Favoritos salvos localmente no aparelho (`SharedPreferences`).
 - Tema claro/escuro seguindo o sistema.
 - Estados de carregando, erro, sem internet e erro isolado por fonte
@@ -89,12 +134,15 @@ Observações sobre as fontes novas:
 
 ## Limites e cuidados
 
-- O app **não copia nem republica o texto completo** dos artigos. Ele mostra
-  só metadados de manchete (título, resumo curto quando fornecido, imagem de
-  capa) e abre a matéria original na WebView, com fonte e link visíveis.
-- **Não burla** paywall, login, captcha ou bloqueios. Se um portal bloquear
-  ou mudar a estrutura da homepage, aquela fonte mostra erro e usa o
-  fallback disponível.
+- O texto extraído é exibido **só localmente, no leitor do aparelho**, com
+  atribuição clara da fonte e link para o original. Não há servidor,
+  republicação nem redistribuição do conteúdo.
+- **Não burla** paywall, login, captcha ou bloqueios. Se a matéria estiver
+  restrita a assinantes, o leitor mostra apenas o conteúdo publicamente
+  acessível e avisa; se não houver conteúdo público suficiente, mostra erro
+  com a opção de abrir o original. Se um portal bloquear ou mudar a
+  estrutura da homepage, aquela fonte mostra erro e usa o fallback
+  disponível.
 - As requisições usam User-Agent honesto do app, timeouts curtos, cache e
   espaçamento entre fontes. Antes de qualquer uso além de protótipo pessoal,
   revise os termos de uso e o `robots.txt` de cada portal.
@@ -110,12 +158,13 @@ Observações sobre as fontes novas:
 
 ```
 app/src/main/java/com/abelcrvg/noticiashoje/
-├── MainActivity.kt          # tema, telas (lista, leitura/WebView), busca e filtros
+├── MainActivity.kt          # tema, lista, leitor nativo, busca e filtros
 └── data/
-    ├── NewsModels.kt        # NewsItem, SourceConfig, categorias
+    ├── NewsModels.kt        # NewsItem, SourceConfig, ArticleBlock/Content
     ├── Sources.kt           # lista configurável de fontes
     ├── Adapters.kt          # varredura de homepage + fallback RSS
-    └── NewsRepository.kt    # cache, espaçamento, falhas por fonte, favoritos
+    ├── ArticleExtractor.kt  # extração da matéria (JSON-LD/OG/HTML) + cache
+    └── NewsRepository.kt    # cache, ordenação misturada, favoritos
 ```
 
 ## Compilação
@@ -138,8 +187,10 @@ O APK de depuração é gerado em `app/build/outputs/apk/debug/`.
 
 ## Próximos passos sugeridos
 
-- Testar em aparelho real e ajustar os adaptadores ao HTML atual de cada
-  homepage (principalmente G1 e ge).
+- Testar em aparelho real e ajustar adaptadores e seletores de extração ao
+  HTML atual de cada portal (principalmente G1, ge, TecMundo e Voxel).
+  Fontes com paywall/login (ex.: TecMundo dentro do Estadão) tendem a
+  entregar só o trecho público ou cair no erro com "Ver original".
 - Cache em disco para abrir o app já com as últimas manchetes offline.
 - Notificações de últimas notícias (opcional, com permissão do usuário).
 - Mais fontes configuráveis e preferência de fontes/categorias por usuário.

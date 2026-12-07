@@ -4,11 +4,10 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -20,11 +19,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -43,19 +46,23 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,11 +73,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.abelcrvg.noticiashoje.data.ArticleBlock
+import com.abelcrvg.noticiashoje.data.ArticleContent
+import com.abelcrvg.noticiashoje.data.ArticleRepository
 import com.abelcrvg.noticiashoje.data.Category
 import com.abelcrvg.noticiashoje.data.FavoritesStore
 import com.abelcrvg.noticiashoje.data.NewsItem
@@ -452,6 +463,12 @@ private fun NewsCard(
     }
 }
 
+private sealed interface ReaderState {
+    data object Loading : ReaderState
+    data class Success(val content: ArticleContent) : ReaderState
+    data class Error(val message: String) : ReaderState
+}
+
 @Composable
 private fun ReaderScreen(
     item: NewsItem,
@@ -459,120 +476,373 @@ private fun ReaderScreen(
     onToggleFavorite: () -> Unit
 ) {
     val context = LocalContext.current
-    var showWebView by remember(item.link) { mutableStateOf(false) }
+    val articleRepository = remember { ArticleRepository() }
+    var retryKey by remember(item.link) { mutableStateOf(0) }
+    var state by remember(item.link) { mutableStateOf<ReaderState>(ReaderState.Loading) }
 
-    BackHandler(enabled = showWebView) { showWebView = false }
-
-    if (showWebView) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            Text(
-                text = "${item.sourceName} • ${item.link}",
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
+    LaunchedEffect(item.link, retryKey) {
+        state = ReaderState.Loading
+        state = try {
+            ReaderState.Success(
+                articleRepository.load(item, forceRefresh = retryKey > 0)
             )
-            AndroidView(
-                factory = { ctx ->
-                    WebView(ctx).apply {
-                        webViewClient = WebViewClient()
-                        settings.javaScriptEnabled = true
-                        settings.domStorageEnabled = true
-                        loadUrl(item.link)
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
+        } catch (e: Exception) {
+            ReaderState.Error(
+                e.message ?: "Não foi possível carregar esta matéria no leitor."
             )
         }
-        return
     }
 
+    fun openOriginal() {
+        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.link)))
+    }
+
+    fun share() {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, item.title)
+            putExtra(Intent.EXTRA_TEXT, "${item.title}\n${item.link}")
+        }
+        context.startActivity(Intent.createChooser(intent, "Compartilhar notícia"))
+    }
+
+    when (val current = state) {
+        is ReaderState.Loading -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 22.dp, vertical = 28.dp)
+            ) {
+                Text(
+                    text = item.sourceName,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    lineHeight = 36.sp
+                )
+                Spacer(Modifier.height(28.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    Text(
+                        text = "  Carregando a matéria no leitor…",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        is ReaderState.Error -> {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 22.dp, vertical = 28.dp)
+            ) {
+                Text(
+                    text = item.sourceName,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = item.title,
+                    style = MaterialTheme.typography.headlineMedium,
+                    fontWeight = FontWeight.ExtraBold,
+                    lineHeight = 36.sp
+                )
+                if (item.summary.isNotBlank()) {
+                    Spacer(Modifier.height(14.dp))
+                    Text(
+                        text = item.summary,
+                        style = MaterialTheme.typography.bodyLarge,
+                        lineHeight = 28.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(24.dp))
+                Card(
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.errorContainer
+                    )
+                ) {
+                    Text(
+                        text = current.message,
+                        modifier = Modifier.padding(14.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+                Spacer(Modifier.height(20.dp))
+                Button(onClick = { retryKey++ }, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("  Tentar de novo")
+                }
+                Spacer(Modifier.height(10.dp))
+                OutlinedButton(onClick = ::openOriginal, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Text("  Ver original em ${item.sourceName}")
+                }
+            }
+        }
+
+        is ReaderState.Success -> {
+            ArticleReader(
+                content = current.content,
+                isFavorite = isFavorite,
+                onToggleFavorite = onToggleFavorite,
+                onShare = ::share,
+                onOpenOriginal = ::openOriginal
+            )
+        }
+    }
+}
+
+@Composable
+private fun ArticleReader(
+    content: ArticleContent,
+    isFavorite: Boolean,
+    onToggleFavorite: () -> Unit,
+    onShare: () -> Unit,
+    onOpenOriginal: () -> Unit
+) {
+    val listState = rememberLazyListState()
+    val progress by remember {
+        derivedStateOf {
+            val total = listState.layoutInfo.totalItemsCount.coerceAtLeast(1)
+            (listState.firstVisibleItemIndex.toFloat() / (total - 1).coerceAtLeast(1))
+                .coerceIn(0f, 1f)
+        }
+    }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(3.dp)
+        )
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 48.dp)
+        ) {
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 26.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text(
+                        text = content.sourceName,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = content.title,
+                        style = MaterialTheme.typography.displaySmall,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 34.sp,
+                        lineHeight = 40.sp
+                    )
+                    content.subtitle?.takeIf { it.isNotBlank() }?.let { subtitle ->
+                        Text(
+                            text = subtitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontSize = 20.sp,
+                            lineHeight = 28.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    val byline = listOfNotNull(
+                        content.author?.takeIf { it.isNotBlank() }?.let { "Por $it" },
+                        formatTime(content.publishedAtMillis)
+                    ).joinToString(" • ")
+                    if (byline.isNotBlank()) {
+                        Text(
+                            text = byline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    content.note?.let { note ->
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant
+                            )
+                        ) {
+                            Text(
+                                text = note,
+                                modifier = Modifier.padding(12.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = onToggleFavorite) {
+                            Icon(
+                                imageVector = if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(if (isFavorite) "  Favoritado" else "  Favoritar")
+                        }
+                        OutlinedButton(onClick = onShare) {
+                            Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text("  Compartilhar")
+                        }
+                    }
+                }
+            }
+
+            if (!content.imageUrl.isNullOrBlank()) {
+                item {
+                    Column {
+                        AsyncImage(
+                            model = content.imageUrl,
+                            contentDescription = content.imageCaption ?: content.title,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 360.dp),
+                            contentScale = ContentScale.Crop
+                        )
+                        content.imageCaption?.takeIf { it.isNotBlank() }?.let { caption ->
+                            Text(
+                                text = caption,
+                                modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.height(10.dp))
+                    }
+                }
+            }
+
+            itemsIndexed(content.blocks) { _, block ->
+                ReaderBlock(block)
+            }
+
+            item {
+                Column(
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    HorizontalDivider()
+                    Text(
+                        text = "Fonte: ${content.sourceName}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    TextButton(onClick = onOpenOriginal) {
+                        Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Text("  Ver original")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReaderBlock(block: ArticleBlock) {
     Column(
         modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp)
+            .fillMaxWidth()
+            .padding(horizontal = 22.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (!item.imageUrl.isNullOrBlank()) {
-            AsyncImage(
-                model = item.imageUrl,
-                contentDescription = null,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp),
-                contentScale = ContentScale.Crop
+        when (block) {
+            is ArticleBlock.Paragraph -> Text(
+                text = block.text,
+                style = MaterialTheme.typography.bodyLarge,
+                fontSize = 19.sp,
+                lineHeight = 32.sp
             )
-            Spacer(Modifier.height(16.dp))
-        }
-        Text(
-            text = item.sourceName,
-            style = MaterialTheme.typography.labelLarge,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(Modifier.height(6.dp))
-        Text(
-            text = item.title,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = listOfNotNull(item.category.label, formatTime(item.publishedAtMillis))
-                .joinToString(" • "),
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        if (item.summary.isNotBlank()) {
-            Spacer(Modifier.height(14.dp))
-            Text(text = item.summary, style = MaterialTheme.typography.bodyLarge)
-        }
-        Spacer(Modifier.height(16.dp))
-        Text(
-            text = "Matéria original: ${item.link}",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(Modifier.height(20.dp))
-        Button(onClick = { showWebView = true }, modifier = Modifier.fillMaxWidth()) {
-            Text("Ler a matéria completa no app")
-        }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(onClick = onToggleFavorite, modifier = Modifier.weight(1f)) {
-                Icon(
-                    imageVector = if (isFavorite) Icons.Filled.Star else Icons.Filled.StarBorder,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
+
+            is ArticleBlock.Heading -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Spacer(Modifier.height(12.dp))
+                Text(
+                    text = block.text,
+                    style = if (block.level <= 2) {
+                        MaterialTheme.typography.headlineSmall
+                    } else {
+                        MaterialTheme.typography.titleLarge
+                    },
+                    fontWeight = FontWeight.ExtraBold,
+                    lineHeight = 32.sp
                 )
-                Text(if (isFavorite) "  Favoritado" else "  Favoritar")
+                Box(
+                    modifier = Modifier
+                        .width(42.dp)
+                        .height(3.dp)
+                        .background(MaterialTheme.colorScheme.primary)
+                )
             }
-            OutlinedButton(
-                onClick = {
-                    val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "text/plain"
-                        putExtra(Intent.EXTRA_SUBJECT, item.title)
-                        putExtra(Intent.EXTRA_TEXT, "${item.title}\n${item.link}")
+
+            is ArticleBlock.Quote -> Row(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .width(4.dp)
+                        .heightIn(min = 56.dp)
+                        .background(MaterialTheme.colorScheme.primary)
+                )
+                Text(
+                    text = "“${block.text}”",
+                    modifier = Modifier.padding(start = 16.dp),
+                    style = MaterialTheme.typography.titleLarge,
+                    fontStyle = FontStyle.Italic,
+                    lineHeight = 30.sp
+                )
+            }
+
+            is ArticleBlock.ListBlock -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                block.items.forEachIndexed { index, text ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = if (block.ordered) "${index + 1}." else "•",
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 19.sp,
+                            lineHeight = 31.sp
+                        )
+                        Text(
+                            text = text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontSize = 19.sp,
+                            lineHeight = 31.sp
+                        )
                     }
-                    context.startActivity(Intent.createChooser(intent, "Compartilhar notícia"))
-                },
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(Icons.Filled.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                Text("  Compartilhar")
+                }
+            }
+
+            is ArticleBlock.Image -> Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                AsyncImage(
+                    model = block.url,
+                    contentDescription = block.caption,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp),
+                    contentScale = ContentScale.Crop
+                )
+                block.caption?.takeIf { it.isNotBlank() }?.let { caption ->
+                    Text(
+                        text = caption,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
-        Spacer(Modifier.height(10.dp))
-        OutlinedButton(
-            onClick = {
-                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(item.link)))
-            },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-            Text("  Abrir no navegador")
-        }
+        Spacer(Modifier.height(20.dp))
     }
 }
 

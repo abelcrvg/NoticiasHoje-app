@@ -30,15 +30,56 @@ class NewsRepository(
             }
         }
 
-        val merged = outcomes
-            .flatMap { it.items }
-            .distinctBy { it.link }
-            .sortedWith(
-                compareByDescending<NewsItem> { it.publishedAtMillis ?: 0L }
-                    .thenBy { it.position }
-            )
+        val merged = arrangeFeed(
+            outcomes.flatMap { it.items }.distinctBy { it.link }
+        )
 
         return NewsResult(merged, outcomes, System.currentTimeMillis()).also { cache = it }
+    }
+
+    /**
+     * Lista cronológica misturada (referência: newsrss): mais recentes
+     * primeiro, no máximo 2 seguidas da mesma fonte quando há outra fonte
+     * dentro de uma janela de 30 minutos. Itens sem horário são ancorados
+     * logo abaixo do item datado mais novo do lote, preservando a ordem de
+     * destaque da homepage — a data inferida serve só para ordenar e não é
+     * exibida como se fosse o horário real da matéria.
+     */
+    private fun arrangeFeed(items: List<NewsItem>): List<NewsItem> {
+        if (items.size < 2) return items
+        val anchor = items.mapNotNull { it.publishedAtMillis }.maxOrNull()
+            ?: System.currentTimeMillis()
+        var undatedOffset = 0L
+        val effectiveTime = items.associate { item ->
+            val time = item.publishedAtMillis ?: run {
+                undatedOffset += 1
+                anchor - undatedOffset * 60_000L
+            }
+            item.link to time
+        }
+        val remaining = items.sortedWith(
+            compareByDescending<NewsItem> { effectiveTime[it.link] ?: 0L }
+                .thenBy { it.position }
+        ).toMutableList()
+        val arranged = ArrayList<NewsItem>(remaining.size)
+        var lastSource: String? = null
+        var streak = 0
+        while (remaining.isNotEmpty()) {
+            val newest = effectiveTime[remaining.first().link] ?: 0L
+            var pick = 0
+            if (streak >= MAX_CONSECUTIVE_SAME_SOURCE) {
+                val alternative = remaining.indexOfFirst { candidate ->
+                    candidate.sourceName != lastSource &&
+                        newest - (effectiveTime[candidate.link] ?: 0L) <= INTERLEAVE_WINDOW_MILLIS
+                }
+                if (alternative > 0) pick = alternative
+            }
+            val chosen = remaining.removeAt(pick)
+            streak = if (chosen.sourceName == lastSource) streak + 1 else 1
+            lastSource = chosen.sourceName
+            arranged += chosen
+        }
+        return arranged
     }
 
     private suspend fun fetchSource(config: SourceConfig): SourceOutcome {
@@ -74,6 +115,8 @@ class NewsRepository(
     companion object {
         private const val CACHE_TTL_MILLIS = 10 * 60 * 1000L
         private const val REQUEST_SPACING_MILLIS = 450L
+        private const val MAX_CONSECUTIVE_SAME_SOURCE = 2
+        private const val INTERLEAVE_WINDOW_MILLIS = 30 * 60 * 1000L
     }
 }
 

@@ -18,7 +18,8 @@ import java.util.Locale
  *
  * Fonte principal: varredura da página inicial pública do portal.
  * Extrai apenas metadados dos cards (título, URL, imagem de capa, seção e
- * horário quando presentes) — nunca o texto completo da matéria.
+ * horário quando presentes). O texto da matéria só é buscado quando o
+ * usuário abre a notícia no leitor nativo (ver ArticleExtractor).
  *
  * Limites respeitados aqui:
  * - sem burlar paywall, login, captcha ou qualquer bloqueio;
@@ -30,7 +31,7 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.1 (prototipo Android; leitura de manchetes com link para a fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.2 (prototipo Android; leitor nativo com atribuicao da fonte)"
 
 internal fun httpGet(url: String, accept: String): String {
     val connection = (URL(url).openConnection() as HttpURLConnection).apply {
@@ -183,6 +184,10 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
         if (config.requiredPathPrefix != null &&
             !path.startsWith(config.requiredPathPrefix)
         ) return false
+        if (config.requiredPathContains != null &&
+            config.requiredPathContains !in path
+        ) return false
+        if (config.excludedPathFragments.any { it in path }) return false
         if (listOf(
                 "/login", "/assine", "/busca", "/search", "/tag/", "/tags/",
                 "/autor/", "/feed", "/rss", "/podcast", "/newsletter"
@@ -301,9 +306,13 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                 .find(imgAttrs)?.groupValues?.get(1)?.let { stripHtml(it) }.orEmpty()
             val text = stripHtml(inner)
             val attrTitle = titleAttrRegex.find(attrs)?.groupValues?.get(1)?.let { stripHtml(it) }.orEmpty()
+            val heading = Regex(
+                "<h[1-5][^>]*>(.*?)</h[1-5]>",
+                setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+            ).find(inner)?.groupValues?.get(1)?.let { stripHtml(it) }.orEmpty()
 
-            val title = listOf(text, imgAlt, attrTitle)
-                .filter { it.length >= MIN_TITLE }
+            val title = listOf(heading, text, imgAlt, attrTitle)
+                .filter { it.length in MIN_TITLE..MAX_TITLE }
                 .minByOrNull { it.length }
                 ?: continue
             if (NAV_WORDS.any { title.equals(it, ignoreCase = true) }) continue
@@ -315,6 +324,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
             }
             val imageUrl = extractImageUrl(imgAttrs)
             val publishedAt = timeRegex.find(inner)?.groupValues?.get(1)?.let { parseDateToMillis(it) }
+                ?: dateFromUrl(resolved)
 
             items += NewsItem(
                 title = title,
@@ -331,22 +341,40 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
         return items
     }
 
+    /** Portais como UOL/G1 expõem a data de publicação no caminho da URL. */
+    private fun dateFromUrl(url: String): Long? {
+        val match = Regex("/(20\d{2})/(\d{2})/(\d{2})/").find(url) ?: return null
+        return parseDateToMillis(
+            "${match.groupValues[1]}-${match.groupValues[2]}-${match.groupValues[3]} 00:00:00"
+        )
+    }
+
     private fun extractImageUrl(imgAttrs: String): String? {
         for (attr in listOf("data-src", "data-original", "src")) {
             val value = Regex("""$attr\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
                 .find(imgAttrs)?.groupValues?.get(1)
             if (!value.isNullOrBlank() && !value.startsWith("data:")) {
-                return resolve(value)
+                resolve(value)?.takeIf { isUsableCardImage(it) }?.let { return it }
             }
         }
         val srcset = Regex("""srcset\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
             .find(imgAttrs)?.groupValues?.get(1)
-        return srcset?.split(",")?.firstOrNull()?.trim()?.substringBefore(" ")
-            ?.takeIf { it.isNotBlank() }?.let { resolve(it) }
+        return srcset?.split(",")?.map { it.trim().substringBefore(" ") }
+            ?.mapNotNull { resolve(it) }
+            ?.firstOrNull { isUsableCardImage(it) }
+    }
+
+    private fun isUsableCardImage(url: String): Boolean {
+        val lower = url.lowercase()
+        return listOf(
+            "logo", "avatar", "icon", "favicon", "sprite", "placeholder",
+            "profile", "author", "tracking", "pixel", "1x1", "transparent"
+        ).none { it in lower }
     }
 
     companion object {
         private const val MIN_TITLE = 18
+        private const val MAX_TITLE = 220
         private const val MAX_ITEMS = 60
         private val NAV_WORDS = listOf("assine", "entrar", "menu", "veja mais", "leia mais")
     }

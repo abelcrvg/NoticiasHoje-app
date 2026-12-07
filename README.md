@@ -9,9 +9,10 @@ ou WebView.
 A proposta segue a referência do app anterior do Abel, `abelcrvg/newsrss`
 (apesar do nome, não é sobre RSS: é leitura nativa), mas de forma enxuta e
 limpa, sem a complexidade que gerava problemas lá: nada de Supabase,
-background worker, tradução, clusterização ou cliente web. Só varredura de
-homepages, lista cronológica misturada, leitor nativo, cache local simples
-e favoritos.
+background worker, clusterização ou cliente web. Varredura de homepages,
+lista cronológica misturada, leitor nativo configurável, fontes
+personalizadas, tradução no aparelho, cache persistente, ler mais tarde
+e notícias lidas em cinza.
 
 **Nome provisório:** Notícias Hoje
 **Pacote:** `com.abelcrvg.noticiashoje`
@@ -121,14 +122,36 @@ Observações sobre as fontes novas:
 - Filtro por categoria (Geral, Esportes, Brasil, Mundo, Tecnologia, Jogos)
   e por fonte.
 - Busca por texto no título, resumo e fonte.
-- Atualização manual (botão no topo), com cache em memória de 10 minutos e
-  requisições espaçadas entre fontes.
+- Atualização manual (botão no topo) e requisições espaçadas entre fontes.
+- Cache persistente do feed no aparelho: ao abrir, as últimas manchetes
+  aparecem imediatamente e a varredura só roda de novo se o cache tiver
+  mais de 20 minutos, se atualizar manualmente ou se as fontes mudarem.
+  Itens novos são mesclados com os salvos (deduplicados por URL canônica,
+  no máximo 300 itens, descartando datados com mais de 7 dias); offline,
+  o app mostra o último feed carregado.
 - Leitor nativo: título, subtítulo, autor, data, imagem principal,
   parágrafos, subtítulos, citações, listas e imagens internas extraídos da
   matéria e exibidos na interface do app, com atribuição da fonte e botão
-  discreto "Ver original". Também dá para favoritar e compartilhar.
-- Favoritos salvos localmente no aparelho (`SharedPreferences`).
-- Tema claro/escuro seguindo o sistema.
+  discreto "Ver original". Também dá para salvar para ler mais tarde e
+  compartilhar. A barra de progresso usa o deslocamento real da rolagem
+  (scroll atual / scroll máximo), chegando a 100% no fim do texto.
+- Menu inferior com abas **Início**, **Ler mais tarde**, **Lidas** e
+  **Configurações**. Notícias lidas ficam em cinza na lista (imagem
+  dessaturada) e podem ser marcadas como não lidas; ler mais tarde e
+  lidas persistem no aparelho (favoritos antigos são migrados).
+- Configurações persistentes: tema sistema/claro/escuro, fonte tipográfica
+  do leitor (Padrão, Serifada, Mono, Cursiva — fontes do sistema, sem
+  download) e tamanho do texto do leitor (85% a 150%, com prévia).
+- Fontes personalizadas: em Configurações, adicionar qualquer site pelo
+  endereço (nome opcional), ativar/desativar e remover. A fonte entra na
+  varredura com o adaptador genérico de homepage e no filtro por fonte;
+  URL é validada/normalizada para https e duplicadas são recusadas.
+- Tradutor embutido inglês → português no leitor (ML Kit no aparelho,
+  como no newsrss): modelo baixado sob demanda na primeira utilização,
+  com estado de progresso/erro, opção de voltar ao texto original e cache
+  da tradução por artigo. A ação é destacada quando a matéria parece estar
+  em inglês (domínio conhecido ou heurística de palavras), sem impedir a
+  tradução manual nas demais.
 - Estados de carregando, erro, sem internet e erro isolado por fonte
   (uma fonte fora do ar não derruba as outras).
 
@@ -150,6 +173,12 @@ Observações sobre as fontes novas:
   exigir ajuste nos adaptadores (`data/Adapters.kt`).
 - Horário e resumo nem sempre estão presentes nos cards da homepage; nesses
   casos o app mostra só o que conseguiu extrair.
+- Fontes personalizadas usam o adaptador genérico: sites muito dinâmicos
+  (conteúdo só via JavaScript) ou com bloqueio podem não render manchetes;
+  nesse caso a fonte mostra erro isolado, sem derrubar o feed.
+- A tradução usa o modelo do ML Kit baixado sob demanda (precisa de
+  internet na primeira vez; depois funciona offline) e é automática,
+  podendo conter erros.
 - O ícone é genérico (jornal estilizado), sem logos ou marcas dos portais.
 - Nada aqui promete publicação: é um protótipo local, sem push para o
   GitHub e sem envio para lojas.
@@ -158,13 +187,16 @@ Observações sobre as fontes novas:
 
 ```
 app/src/main/java/com/abelcrvg/noticiashoje/
-├── MainActivity.kt          # tema, lista, leitor nativo, busca e filtros
+├── MainActivity.kt          # abas, lista, leitor, configurações, busca/filtros
 └── data/
     ├── NewsModels.kt        # NewsItem, SourceConfig, ArticleBlock/Content
-    ├── Sources.kt           # lista configurável de fontes
+    ├── Sources.kt           # fontes do app
     ├── Adapters.kt          # varredura de homepage + fallback RSS
     ├── ArticleExtractor.kt  # extração da matéria (JSON-LD/OG/HTML) + cache
-    └── NewsRepository.kt    # cache, ordenação misturada, favoritos
+    ├── ArticleTranslator.kt # tradução ML Kit no aparelho + detecção de inglês
+    ├── Stores.kt            # configurações, fontes personalizadas, cache,
+    │                        # ler mais tarde, lidas, cache de traduções
+    └── NewsRepository.kt    # cache persistente, mesclagem, ordenação
 ```
 
 ## Compilação
@@ -191,7 +223,6 @@ O APK de depuração é gerado em `app/build/outputs/apk/debug/`.
   HTML atual de cada portal (principalmente G1, ge, TecMundo e Voxel).
   Fontes com paywall/login (ex.: TecMundo dentro do Estadão) tendem a
   entregar só o trecho público ou cair no erro com "Ver original".
-- Cache em disco para abrir o app já com as últimas manchetes offline.
 - Notificações de últimas notícias (opcional, com permissão do usuário).
-- Mais fontes configuráveis e preferência de fontes/categorias por usuário.
+- Preferência de categorias por usuário e ordenação personalizada.
 - Testes unitários dos parsers com HTML de exemplo salvo.

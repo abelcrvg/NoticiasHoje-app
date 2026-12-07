@@ -1,0 +1,391 @@
+package com.abelcrvg.noticiashoje.data
+
+import android.content.Context
+import androidx.compose.ui.text.font.FontFamily
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+
+// ---------------------------------------------------------------------------
+// Configurações de leitura e aparência
+// ---------------------------------------------------------------------------
+
+enum class ThemeMode(val label: String) {
+    SYSTEM("Sistema"),
+    LIGHT("Claro"),
+    DARK("Escuro")
+}
+
+enum class ReaderFont(val label: String, val family: FontFamily) {
+    SANS("Padrão", FontFamily.SansSerif),
+    SERIF("Serifada", FontFamily.Serif),
+    MONO("Mono", FontFamily.Monospace),
+    CURSIVE("Cursiva", FontFamily.Cursive)
+}
+
+data class AppSettings(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val readerFont: ReaderFont = ReaderFont.SANS,
+    /** Escala do texto do leitor (1.0 = tamanho padrão). */
+    val readerFontScale: Float = 1.0f
+)
+
+class SettingsStore(context: Context) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences("configuracoes", Context.MODE_PRIVATE)
+
+    fun load(): AppSettings = AppSettings(
+        themeMode = runCatching {
+            ThemeMode.valueOf(prefs.getString(KEY_THEME, ThemeMode.SYSTEM.name)!!)
+        }.getOrDefault(ThemeMode.SYSTEM),
+        readerFont = runCatching {
+            ReaderFont.valueOf(prefs.getString(KEY_FONT, ReaderFont.SANS.name)!!)
+        }.getOrDefault(ReaderFont.SANS),
+        readerFontScale = prefs.getFloat(KEY_SCALE, 1.0f).coerceIn(MIN_SCALE, MAX_SCALE)
+    )
+
+    fun save(settings: AppSettings) {
+        prefs.edit()
+            .putString(KEY_THEME, settings.themeMode.name)
+            .putString(KEY_FONT, settings.readerFont.name)
+            .putFloat(KEY_SCALE, settings.readerFontScale.coerceIn(MIN_SCALE, MAX_SCALE))
+            .apply()
+    }
+
+    companion object {
+        const val MIN_SCALE = 0.85f
+        const val MAX_SCALE = 1.5f
+        private const val KEY_THEME = "tema"
+        private const val KEY_FONT = "fonte_leitor"
+        private const val KEY_SCALE = "tamanho_leitor"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Fontes personalizadas (site qualquer adicionado pelo usuário)
+// ---------------------------------------------------------------------------
+
+data class CustomSource(
+    val name: String,
+    val homepageUrl: String,
+    val enabled: Boolean = true
+) {
+    /** Adaptador genérico de homepage para o site adicionado. */
+    fun toSourceConfig(): SourceConfig {
+        val host = runCatching { URI(homepageUrl).host?.lowercase() }.getOrNull()
+            .orEmpty()
+            .removePrefix("www.")
+        return SourceConfig(
+            name = name,
+            homepageUrl = homepageUrl,
+            hostSuffixes = listOf(host).filter { it.isNotBlank() },
+            defaultCategory = Category.GERAL,
+            excludedPathFragments = listOf(
+                "/blog/", "/colunas/", "/coluna/", "/opiniao/", "/videos/",
+                "/podcasts/", "/tag/", "/autor/"
+            )
+        )
+    }
+}
+
+/**
+ * Valida e normaliza o endereço digitado. Aceita com ou sem esquema
+ * ("exemplo.com", "www.exemplo.com/noticias") e devolve a URL https
+ * final, ou null se não parecer um site válido.
+ */
+fun normalizeHomepageUrl(raw: String): String? {
+    var value = raw.trim()
+    if (value.isEmpty() || value.contains(' ')) return null
+    if (!value.contains("://")) value = "https://$value"
+    val uri = runCatching { URI(value) }.getOrNull() ?: return null
+    if (uri.scheme?.lowercase() !in listOf("http", "https")) return null
+    val host = uri.host?.lowercase() ?: return null
+    if (!host.contains('.') || host.startsWith(".") || host.endsWith(".")) return null
+    val path = uri.path?.takeIf { it.isNotBlank() } ?: "/"
+    return "https://$host$path"
+}
+
+/** Nome sugerido a partir do domínio, quando o usuário não digita um nome. */
+fun suggestedSourceName(homepageUrl: String): String {
+    val host = runCatching { URI(homepageUrl).host?.lowercase() }.getOrNull()
+        .orEmpty()
+        .removePrefix("www.")
+    val base = host.substringBefore('.')
+    return base.replaceFirstChar { it.uppercase() }.ifBlank { host }
+}
+
+class CustomSourcesStore(context: Context) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences("fontes_personalizadas", Context.MODE_PRIVATE)
+
+    fun load(): List<CustomSource> {
+        val raw = prefs.getString(KEY, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i ->
+                val obj = array.getJSONObject(i)
+                CustomSource(
+                    name = obj.optString("name"),
+                    homepageUrl = obj.optString("url"),
+                    enabled = obj.optBoolean("enabled", true)
+                )
+            }.filter { it.name.isNotBlank() && it.homepageUrl.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun save(sources: List<CustomSource>) {
+        val array = JSONArray()
+        for (source in sources) {
+            array.put(
+                JSONObject()
+                    .put("name", source.name)
+                    .put("url", source.homepageUrl)
+                    .put("enabled", source.enabled)
+            )
+        }
+        prefs.edit().putString(KEY, array.toString()).apply()
+    }
+
+    private companion object {
+        const val KEY = "fontes"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Listas persistentes de notícias (ler mais tarde / lidas)
+// ---------------------------------------------------------------------------
+
+internal fun NewsItem.toJson(): JSONObject = JSONObject()
+    .put("title", title)
+    .put("link", link)
+    .put("source", sourceName)
+    .put("category", category.name)
+    .put("summary", summary)
+    .put("image", imageUrl ?: "")
+    .put("publishedAt", publishedAtMillis ?: 0L)
+    .put("position", position)
+    .put("fromFallback", fromFallback)
+
+internal fun newsItemFromJson(obj: JSONObject): NewsItem? {
+    val link = obj.optString("link")
+    if (link.isBlank()) return null
+    return NewsItem(
+        title = obj.optString("title"),
+        link = link,
+        sourceName = obj.optString("source"),
+        category = runCatching { Category.valueOf(obj.optString("category")) }
+            .getOrDefault(Category.GERAL),
+        summary = obj.optString("summary"),
+        imageUrl = obj.optString("image").takeIf { it.isNotBlank() },
+        publishedAtMillis = obj.optLong("publishedAt", 0L).takeIf { it > 0 },
+        position = obj.optInt("position", Int.MAX_VALUE),
+        fromFallback = obj.optBoolean("fromFallback", false)
+    )
+}
+
+/** Lista de notícias salva no aparelho, mais recentes primeiro. */
+class StoredItems(context: Context, prefsName: String, private val maxItems: Int = 300) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    fun load(): List<NewsItem> {
+        val raw = prefs.getString(KEY, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i -> newsItemFromJson(array.getJSONObject(i)) }
+                .filterNotNull()
+        }.getOrDefault(emptyList())
+    }
+
+    fun save(items: List<NewsItem>) {
+        val array = JSONArray()
+        for (item in items.distinctBy { it.link }.take(maxItems)) {
+            array.put(item.toJson())
+        }
+        prefs.edit().putString(KEY, array.toString()).apply()
+    }
+
+    private companion object {
+        const val KEY = "itens"
+    }
+}
+
+/** "Ler mais tarde" (substitui os favoritos da versão anterior). */
+class SavedStore(context: Context) {
+    private val store = StoredItems(context, "ler_mais_tarde")
+    private val legacy = StoredItems(context, "favoritos")
+
+    fun load(): List<NewsItem> {
+        val current = store.load()
+        if (current.isNotEmpty()) return current
+        // Migra os favoritos antigos na primeira abertura.
+        val old = legacy.load()
+        if (old.isNotEmpty()) store.save(old)
+        return old
+    }
+
+    fun save(items: List<NewsItem>) = store.save(items)
+}
+
+/** Notícias já lidas, para a aba "Lidas" e a coloração cinza na lista. */
+class ReadStore(context: Context) {
+    private val store = StoredItems(context, "lidas")
+    fun load(): List<NewsItem> = store.load()
+    fun save(items: List<NewsItem>) = store.save(items)
+}
+
+// ---------------------------------------------------------------------------
+// Cache persistente do feed
+// ---------------------------------------------------------------------------
+
+data class CachedFeed(
+    val items: List<NewsItem>,
+    val fetchedAtMillis: Long,
+    /** Assinatura das fontes ativas quando o cache foi gerado. */
+    val sourcesSignature: String
+)
+
+class FeedCacheStore(context: Context) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences("cache_feed", Context.MODE_PRIVATE)
+
+    fun load(): CachedFeed? {
+        val raw = prefs.getString(KEY, null) ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val array = obj.optJSONArray("items") ?: JSONArray()
+            CachedFeed(
+                items = List(array.length()) { i -> newsItemFromJson(array.getJSONObject(i)) }
+                    .filterNotNull(),
+                fetchedAtMillis = obj.optLong("fetchedAt", 0L),
+                sourcesSignature = obj.optString("signature")
+            )
+        }.getOrNull()?.takeIf { it.items.isNotEmpty() }
+    }
+
+    fun save(items: List<NewsItem>, fetchedAtMillis: Long, sourcesSignature: String) {
+        val array = JSONArray()
+        for (item in items.take(MAX_ITEMS)) array.put(item.toJson())
+        val obj = JSONObject()
+            .put("items", array)
+            .put("fetchedAt", fetchedAtMillis)
+            .put("signature", sourcesSignature)
+        prefs.edit().putString(KEY, obj.toString()).apply()
+    }
+
+    companion object {
+        const val MAX_ITEMS = 300
+        private const val KEY = "feed"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Cache de traduções (por artigo)
+// ---------------------------------------------------------------------------
+
+class TranslationCacheStore(context: Context) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences("cache_traducoes", Context.MODE_PRIVATE)
+
+    fun load(link: String): ArticleContent? {
+        val raw = prefs.getString(KEY, null) ?: return null
+        return runCatching {
+            val entry = JSONObject(raw).optJSONObject(link) ?: return null
+            articleContentFromJson(entry.getJSONObject("content"))
+        }.getOrNull()
+    }
+
+    fun save(link: String, content: ArticleContent) {
+        runCatching {
+            val root = prefs.getString(KEY, null)?.let { JSONObject(it) } ?: JSONObject()
+            root.put(
+                link,
+                JSONObject()
+                    .put("savedAt", System.currentTimeMillis())
+                    .put("content", content.toJson())
+            )
+            // Mantém só as traduções mais recentes.
+            val keys = root.keys().asSequence().toList()
+            if (keys.size > MAX_ENTRIES) {
+                keys.sortedBy { root.optJSONObject(it)?.optLong("savedAt", 0L) ?: 0L }
+                    .take(keys.size - MAX_ENTRIES)
+                    .forEach { root.remove(it) }
+            }
+            prefs.edit().putString(KEY, root.toString()).apply()
+        }
+    }
+
+    private companion object {
+        const val KEY = "traducoes"
+        const val MAX_ENTRIES = 30
+    }
+}
+
+internal fun ArticleContent.toJson(): JSONObject {
+    val blocksJson = JSONArray()
+    for (block in blocks) {
+        blocksJson.put(
+            when (block) {
+                is ArticleBlock.Paragraph ->
+                    JSONObject().put("type", "p").put("text", block.text)
+                is ArticleBlock.Heading ->
+                    JSONObject().put("type", "h").put("text", block.text)
+                        .put("level", block.level)
+                is ArticleBlock.Quote ->
+                    JSONObject().put("type", "q").put("text", block.text)
+                is ArticleBlock.ListBlock ->
+                    JSONObject().put("type", "list").put("ordered", block.ordered)
+                        .put("items", JSONArray(block.items))
+                is ArticleBlock.Image ->
+                    JSONObject().put("type", "img").put("url", block.url)
+                        .put("caption", block.caption ?: "")
+            }
+        )
+    }
+    return JSONObject()
+        .put("title", title)
+        .put("subtitle", subtitle ?: "")
+        .put("source", sourceName)
+        .put("author", author ?: "")
+        .put("publishedAt", publishedAtMillis ?: 0L)
+        .put("image", imageUrl ?: "")
+        .put("imageCaption", imageCaption ?: "")
+        .put("originalUrl", originalUrl)
+        .put("note", note ?: "")
+        .put("blocks", blocksJson)
+}
+
+internal fun articleContentFromJson(obj: JSONObject): ArticleContent {
+    val blocksJson = obj.optJSONArray("blocks") ?: JSONArray()
+    val blocks = List(blocksJson.length()) { i ->
+        val b = blocksJson.getJSONObject(i)
+        when (b.optString("type")) {
+            "h" -> ArticleBlock.Heading(b.optString("text"), b.optInt("level", 2))
+            "q" -> ArticleBlock.Quote(b.optString("text"))
+            "list" -> {
+                val items = b.optJSONArray("items") ?: JSONArray()
+                ArticleBlock.ListBlock(
+                    items = List(items.length()) { j -> items.optString(j) },
+                    ordered = b.optBoolean("ordered", false)
+                )
+            }
+            "img" -> ArticleBlock.Image(
+                url = b.optString("url"),
+                caption = b.optString("caption").takeIf { it.isNotBlank() }
+            )
+            else -> ArticleBlock.Paragraph(b.optString("text"))
+        }
+    }
+    return ArticleContent(
+        title = obj.optString("title"),
+        subtitle = obj.optString("subtitle").takeIf { it.isNotBlank() },
+        sourceName = obj.optString("source"),
+        author = obj.optString("author").takeIf { it.isNotBlank() },
+        publishedAtMillis = obj.optLong("publishedAt", 0L).takeIf { it > 0 },
+        imageUrl = obj.optString("image").takeIf { it.isNotBlank() },
+        imageCaption = obj.optString("imageCaption").takeIf { it.isNotBlank() },
+        blocks = blocks,
+        originalUrl = obj.optString("originalUrl"),
+        note = obj.optString("note").takeIf { it.isNotBlank() }
+    )
+}

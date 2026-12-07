@@ -18,10 +18,11 @@ data class NewsItem(
     val imageUrl: String? = null,
     val publishedAtMillis: Long? = null,
     /**
-     * true só quando [publishedAtMillis] veio de um campo explícito de
-     * publicação da própria matéria/card, com fuso/offset verificável.
-     * Datas inferidas, de atualização, coleta ou cache antigo ficam false
-     * e nunca são exibidas como horário de postagem.
+     * true só quando [publishedAtMillis] veio de evidência de publicação
+     * associada à própria matéria/card: campo estruturado, atributo do
+     * card, texto visível inequívoco do card ou metadado da matéria.
+     * Datas inferidas da URL, de atualização, coleta ou cache antigo ficam
+     * false e nunca são exibidas como horário de postagem.
      */
     val publishedAtVerified: Boolean = false,
     /** Ordem de destaque na página inicial (0 = primeiro card). */
@@ -50,7 +51,13 @@ data class SourceConfig(
     val excludedPathFragments: List<String> = emptyList(),
     /** RSS usado apenas se a varredura da homepage falhar ou vier vazia. */
     val fallbackRssUrl: String? = null,
-    val fallbackLabel: String? = null
+    val fallbackLabel: String? = null,
+    /**
+     * Portal brasileiro conhecido: data completa com hora, mas sem offset,
+     * pode ser interpretada em America/Sao_Paulo quando associada ao card.
+     * Fontes personalizadas/desconhecidas não ganham essa presunção.
+     */
+    val assumeSaoPauloTimeZone: Boolean = false
 )
 
 data class SourceOutcome(

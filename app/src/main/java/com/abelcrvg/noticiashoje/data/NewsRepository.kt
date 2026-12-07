@@ -106,11 +106,12 @@ class NewsRepository(context: Context) {
                 cachedItems = keptFromCache
             )
         ).take(FeedCacheStore.MAX_ITEMS)
+        val enriched = enrichTopHighlightDates(merged, sources)
 
         val fetchedAt = System.currentTimeMillis()
-        cacheStore.save(merged, fetchedAt, signature)
+        cacheStore.save(enriched, fetchedAt, signature)
         return NewsResult(
-            items = merged,
+            items = enriched,
             outcomes = outcomes,
             fetchedAtMillis = fetchedAt,
             // Itens salvos das fontes que falharam seguem mesclados ao feed.
@@ -120,6 +121,58 @@ class NewsRepository(context: Context) {
         ).also {
             memoryCache = it
             memorySignature = signature
+        }
+    }
+
+    /**
+     * Se a homepage não datou os destaques, busca metadados de publicação
+     * da própria matéria só para os primeiros cards do banner/lista.
+     * Limites: poucos itens, só homepage (não fallback/cache), timeouts
+     * curtos, orçamento total de tempo e sem nova tentativa. Falha apenas
+     * mantém o card sem horário.
+     */
+    private suspend fun enrichTopHighlightDates(
+        items: List<NewsItem>,
+        sources: List<SourceConfig>
+    ): List<NewsItem> {
+        val sourceByName = sources.associateBy { it.name }
+        val targets = items
+            .filter {
+                !it.fromFallback &&
+                    it.position <= MAX_ENRICH_POSITION &&
+                    !(it.publishedAtVerified && it.publishedAtMillis != null)
+            }
+            .take(MAX_ENRICH_ITEMS)
+        if (targets.isEmpty()) return items
+
+        val enrichedDates = mutableMapOf<String, Long>()
+        val startedAt = System.currentTimeMillis()
+        withContext(Dispatchers.IO) {
+            for ((index, item) in targets.withIndex()) {
+                if (System.currentTimeMillis() - startedAt > MAX_ENRICH_BUDGET_MILLIS) {
+                    break
+                }
+                if (index > 0) delay(ENRICH_SPACING_MILLIS)
+                val assumeSaoPaulo = sourceByName[item.sourceName]
+                    ?.assumeSaoPauloTimeZone
+                    ?: assumeSaoPauloTimeZoneFor(item)
+                val publishedAt = try {
+                    fetchArticlePublishedAtMillis(item, assumeSaoPaulo)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (publishedAt != null) enrichedDates[item.link] = publishedAt
+            }
+        }
+        if (enrichedDates.isEmpty()) return items
+        return items.map { item ->
+            val publishedAt = enrichedDates[item.link] ?: return@map item
+            item.copy(
+                publishedAtMillis = publishedAt,
+                publishedAtVerified = true
+            )
         }
     }
 
@@ -306,6 +359,10 @@ class NewsRepository(context: Context) {
         const val CACHE_TTL_MILLIS = 20 * 60 * 1000L
         private const val REQUEST_SPACING_MILLIS = 450L
         private const val RETRY_DELAY_MILLIS = 1_100L
+        private const val MAX_ENRICH_ITEMS = 10
+        private const val MAX_ENRICH_POSITION = 3
+        private const val MAX_ENRICH_BUDGET_MILLIS = 9_000L
+        private const val ENRICH_SPACING_MILLIS = 250L
         private const val MAX_CONSECUTIVE_SAME_SOURCE = 2
         private const val MAX_STREAK_LOOKAHEAD = 16
         private const val MAX_RANK_POSITION = 120

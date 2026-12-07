@@ -19,7 +19,8 @@ object NewsSources {
             defaultCategory = Category.GERAL,
             requiredPathContains = "/noticia/",
             fallbackRssUrl = "https://g1.globo.com/rss/g1/",
-            fallbackLabel = "RSS do G1"
+            fallbackLabel = "RSS do G1",
+            assumeSaoPauloTimeZone = true
         ),
         SourceConfig(
             name = "UOL Notícias",
@@ -30,7 +31,8 @@ object NewsSources {
                 "/blog/", "/colunas/", "/coluna/", "/opiniao/", "/videos/", "/podcasts/"
             ),
             fallbackRssUrl = "https://rss.uol.com.br/feed/noticias.xml",
-            fallbackLabel = "RSS do UOL Notícias"
+            fallbackLabel = "RSS do UOL Notícias",
+            assumeSaoPauloTimeZone = true
         ),
         SourceConfig(
             name = "CNN Brasil",
@@ -38,7 +40,8 @@ object NewsSources {
             hostSuffixes = listOf("cnnbrasil.com.br"),
             defaultCategory = Category.GERAL,
             fallbackRssUrl = "https://www.cnnbrasil.com.br/feed/",
-            fallbackLabel = "RSS da CNN Brasil"
+            fallbackLabel = "RSS da CNN Brasil",
+            assumeSaoPauloTimeZone = true
         ),
         SourceConfig(
             name = "Agência Brasil",
@@ -46,7 +49,8 @@ object NewsSources {
             hostSuffixes = listOf("agenciabrasil.ebc.com.br"),
             defaultCategory = Category.BRASIL,
             fallbackRssUrl = "https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml",
-            fallbackLabel = "RSS da Agência Brasil"
+            fallbackLabel = "RSS da Agência Brasil",
+            assumeSaoPauloTimeZone = true
         ),
         SourceConfig(
             name = "BBC News Brasil",
@@ -67,7 +71,8 @@ object NewsSources {
             // Não foi encontrado um RSS direto confiável do ge; o fallback
             // é a consulta pública do Google News restrita ao domínio.
             fallbackRssUrl = "https://news.google.com/rss/search?q=site%3Age.globo.com&hl=pt-BR&gl=BR&ceid=BR%3Apt-419",
-            fallbackLabel = "Google News (site:ge.globo.com)"
+            fallbackLabel = "Google News (site:ge.globo.com)",
+            assumeSaoPauloTimeZone = true
         ),
 
         // ---- Tecnologia -------------------------------------------------------
@@ -77,7 +82,8 @@ object NewsSources {
             hostSuffixes = listOf("tecnoblog.net"),
             defaultCategory = Category.TECNOLOGIA,
             fallbackRssUrl = "https://tecnoblog.net/feed/",
-            fallbackLabel = "RSS do Tecnoblog"
+            fallbackLabel = "RSS do Tecnoblog",
+            assumeSaoPauloTimeZone = true
         ),
         SourceConfig(
             name = "Canaltech",
@@ -85,7 +91,8 @@ object NewsSources {
             hostSuffixes = listOf("canaltech.com.br"),
             defaultCategory = Category.TECNOLOGIA,
             fallbackRssUrl = "https://canaltech.com.br/rss/",
-            fallbackLabel = "RSS do Canaltech"
+            fallbackLabel = "RSS do Canaltech",
+            assumeSaoPauloTimeZone = true
         ),
         SourceConfig(
             name = "TecMundo",
@@ -100,7 +107,8 @@ object NewsSources {
             requiredPathPrefix = "/tecmundo",
             excludedPathFragments = listOf("/voxel/", "/videos/", "/galeria/"),
             fallbackRssUrl = "https://news.google.com/rss/search?q=site%3Aestadao.com.br%2Ftecmundo&hl=pt-BR&gl=BR&ceid=BR%3Apt-419",
-            fallbackLabel = "Google News (site:estadao.com.br/tecmundo)"
+            fallbackLabel = "Google News (site:estadao.com.br/tecmundo)",
+            assumeSaoPauloTimeZone = true
         ),
 
         // ---- Jogos ------------------------------------------------------------
@@ -113,7 +121,8 @@ object NewsSources {
                 "/tag/", "/autor/", "/videos/", "/video/", "/podcasts/", "/listas/"
             ),
             fallbackRssUrl = "https://br.ign.com/feed.xml",
-            fallbackLabel = "RSS do IGN Brasil"
+            fallbackLabel = "RSS do IGN Brasil",
+            assumeSaoPauloTimeZone = true
         ),
         SourceConfig(
             name = "GameVicio",
@@ -121,7 +130,8 @@ object NewsSources {
             hostSuffixes = listOf("gamevicio.com"),
             defaultCategory = Category.JOGOS,
             fallbackRssUrl = "https://www.gamevicio.com/feed/",
-            fallbackLabel = "RSS do GameVicio"
+            fallbackLabel = "RSS do GameVicio",
+            assumeSaoPauloTimeZone = true
         ),
         SourceConfig(
             name = "Voxel",
@@ -134,7 +144,8 @@ object NewsSources {
             requiredPathContains = "/voxel/",
             excludedPathFragments = listOf("/videos/", "/galeria/", "/lista/"),
             fallbackRssUrl = "https://news.google.com/rss/search?q=site%3Atecmundo.com.br%2Fvoxel&hl=pt-BR&gl=BR&ceid=BR%3Apt-419",
-            fallbackLabel = "Google News (site:tecmundo.com.br/voxel)"
+            fallbackLabel = "Google News (site:tecmundo.com.br/voxel)",
+            assumeSaoPauloTimeZone = true
         )
     )
 }

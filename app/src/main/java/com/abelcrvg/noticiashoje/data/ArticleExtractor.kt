@@ -125,7 +125,7 @@ class ArticleExtractor {
     internal fun extract(item: NewsItem, html: String): ArticleContent {
         val doc = Jsoup.parse(html, item.link)
         val jsonLd = extractJsonLd(doc, item)
-        val meta = extractMeta(doc)
+        val meta = extractMeta(doc, item)
         val htmlBlocks = extractHtmlBlocks(doc, item.title)
         val jsonLdBlocks = jsonLd?.let { splitBodyText(it.bodyText) }.orEmpty()
 
@@ -277,7 +277,11 @@ class ArticleExtractor {
             // recomendada: não importa a data dele. dateModified também
             // não é horário de postagem.
             publishedAtMillis = if (matching.isNotEmpty()) {
-                parseReliablePublishedAtMillis(best.optString("datePublished"))
+                parseCardPublishedAtMillis(
+                    raw = best.optString("datePublished"),
+                    assumeSaoPauloTimeZone = assumeSaoPauloTimeZoneFor(item),
+                    allowBareTime = false
+                )
             } else {
                 null
             },
@@ -414,7 +418,7 @@ class ArticleExtractor {
         val publishedAtMillis: Long?
     )
 
-    private fun extractMeta(doc: Document): MetaArticle {
+    private fun extractMeta(doc: Document, item: NewsItem): MetaArticle {
         fun meta(vararg keys: String): String? {
             for (key in keys) {
                 val value = doc.selectFirst("meta[property=$key]")?.attr("content")
@@ -444,10 +448,12 @@ class ArticleExtractor {
             // Só metadado explícito de publicação. article:modified_time
             // e o primeiro <time> da página (que pode ser de relacionada
             // ou de atualização) não são apresentados como postagem.
-            publishedAtMillis = parseReliablePublishedAtMillis(
-                meta("article:published_time", "datePublished")
+            publishedAtMillis = parseCardPublishedAtMillis(
+                raw = meta("article:published_time", "datePublished")
                     ?: doc.selectFirst("time[itemprop=datePublished][datetime]")
-                        ?.attr("datetime")
+                        ?.attr("datetime"),
+                assumeSaoPauloTimeZone = assumeSaoPauloTimeZoneFor(item),
+                allowBareTime = false
             )
         )
     }

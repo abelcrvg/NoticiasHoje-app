@@ -303,7 +303,9 @@ class FeedCacheStore(context: Context) {
 
     companion object {
         const val MAX_ITEMS = 300
-        private const val SCHEMA_VERSION = 2
+        // v3 força uma nova varredura após a melhoria de horário dos
+        // cards, sem apagar os itens salvos para leitura offline.
+        private const val SCHEMA_VERSION = 3
         private const val KEY = "feed"
     }
 }

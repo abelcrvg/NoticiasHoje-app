@@ -2110,7 +2110,7 @@ private fun formatTime(millis: Long?, verified: Boolean): String? {
     // apresentar coleta/cache/atualização como horário de postagem.
     if (!verified || millis == null || millis <= 0) return null
     val now = System.currentTimeMillis()
-    if (millis > now + 5 * 60_000L) return null
+    if (millis > now + 15 * 60_000L) return null
     val diffMinutes = ((now - millis) / 60_000).coerceAtLeast(0)
     return when {
         diffMinutes < 1 -> "agora"

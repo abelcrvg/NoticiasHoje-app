@@ -38,11 +38,18 @@ Ordem de extração em cada homepage:
 
 Os itens são deduplicados por URL canônica (sem parâmetros de rastreio).
 A lista prioriza o destaque atual da homepage: itens frescos dos cards
-entram intercalados pela posição em cada portal. Horário só aparece
-quando há data de publicação confiável da própria matéria/card, com
-hora e fuso/offset explícitos; sem isso, o campo é omitido. Data da URL,
-data de atualização/modificação, horário de coleta e horário do cache
-nunca são mostrados como postagem.
+entram intercalados pela posição em cada portal. O banner/card principal
+mostra horário quando há evidência associada àquela manchete: campo
+estruturado do mesmo objeto/card, atributo `datetime`/`data-*` do card,
+texto visível inequívoco do card (ex.: "há 35 minutos", "hoje às 12h30")
+ou metadado de publicação da própria matéria. Em portais brasileiros
+conhecidos, data completa com hora sem offset é interpretada em
+America/Sao_Paulo. Sem evidência confiável, o campo é omitido. Data da
+URL, data de atualização/modificação, horário de coleta e horário do
+cache nunca são mostrados como postagem. Se os principais destaques da
+homepage vierem sem horário, o app busca só os metadados de publicação
+dessas matérias, de forma limitada (poucos itens, timeouts curtos e
+orçamento total de tempo), sem baixar o artigo inteiro.
 
 RSS, sitemap e Google News RSS são apenas **fallback**: só entram quando a
 varredura da homepage daquela fonte falha, é bloqueada ou não rende itens
@@ -132,9 +139,9 @@ Observações sobre as fontes novas:
 ## O que o protótipo já faz
 
 - Lista de manchetes da homepage com imagem de capa (quando a homepage
-  oferece), fonte, categoria e horário apenas quando a publicação é
-  verificável (tempo relativo nas primeiras 24h; depois, data/hora no
-  fuso do aparelho).
+  oferece), fonte, categoria e horário no banner/card quando a publicação
+  é verificável pelo card ou pelos metadados da matéria (tempo relativo
+  nas primeiras 24h; depois, data/hora no fuso do aparelho).
 - Filtro por categoria (Geral, Esportes, Brasil, Mundo, Tecnologia, Jogos)
   e por fonte.
 - Busca por texto no título, resumo e fonte.

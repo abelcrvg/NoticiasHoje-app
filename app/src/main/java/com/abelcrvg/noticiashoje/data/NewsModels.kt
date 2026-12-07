@@ -1,5 +1,12 @@
 package com.abelcrvg.noticiashoje.data
 
+/** De onde o item veio na coleta atual. Cache preserva a origem original. */
+enum class NewsOrigin {
+    HOMEPAGE,
+    SUPPLEMENT,
+    FALLBACK
+}
+
 enum class Category(val label: String) {
     GERAL("Geral"),
     ESPORTES("Esportes"),
@@ -27,10 +34,17 @@ data class NewsItem(
     val publishedAtVerified: Boolean = false,
     /** Ordem de destaque na página inicial (0 = primeiro card). */
     val position: Int = Int.MAX_VALUE,
-    /** true quando veio do fallback (RSS/Google News), não da homepage. */
-    val fromFallback: Boolean = false
+    /** Homepage, complemento RSS após a homepage ou fallback por falha. */
+    val origin: NewsOrigin = NewsOrigin.HOMEPAGE,
+    /**
+     * Primeira vez que o app viu esta URL. Serve só para acumular e
+     * expirar o cache; nunca é exibido como horário de publicação.
+     */
+    val firstSeenAtMillis: Long = 0L
 ) {
     val id: String get() = link
+    val fromFallback: Boolean get() = origin == NewsOrigin.FALLBACK
+    val fromSupplement: Boolean get() = origin == NewsOrigin.SUPPLEMENT
 }
 
 /**
@@ -49,7 +63,11 @@ data class SourceConfig(
     val requiredPathContains: String? = null,
     /** Trechos de caminho rejeitados (blogs, colunas, tags, vídeos etc.). */
     val excludedPathFragments: List<String> = emptyList(),
-    /** RSS usado apenas se a varredura da homepage falhar ou vier vazia. */
+    /**
+     * RSS público usado como complemento de quantidade quando a homepage
+     * rende poucos itens e como fallback se ela falhar ou vier vazia.
+     * Os destaques continuam vindo da homepage.
+     */
     val fallbackRssUrl: String? = null,
     val fallbackLabel: String? = null,
     /**

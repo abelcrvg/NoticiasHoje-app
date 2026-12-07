@@ -5,25 +5,30 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 /**
  * Busca as fontes em sequência, com espaçamento entre requisições.
- * Falha de uma fonte não derruba as outras: falhas transitórias de
- * conexão/DNS/timeout ganham uma nova tentativa curta; depois tenta o
- * fallback daquela fonte e, se ele também falhar, registra a falha já
- * classificada em pt-BR para a tela mostrar um aviso agregado.
+ *
+ * A homepage continua sendo a fonte dos destaques quentes/recentes. Se ela
+ * render poucos itens, uma única requisição ao RSS público já configurado
+ * complementa a quantidade daquela fonte; se a homepage falhar, esse mesmo
+ * RSS vira fallback. Falha do complemento é isolada e não gera aviso quando
+ * a homepage funcionou.
  *
  * O feed fica salvo no aparelho ([FeedCacheStore]): ao abrir, o app mostra
- * o cache imediatamente e só varre as homepages de novo se o cache estiver
- * velho, se o usuário atualizar manualmente ou se as fontes mudarem.
- * Itens novos são mesclados com os salvos (deduplicados por URL canônica),
- * então o app também funciona offline com o último feed carregado.
+ * o cache imediatamente e só varre de novo se o cache estiver velho, se o
+ * usuário atualizar manualmente ou se as fontes mudarem. Atualizações
+ * acrescentam itens novos aos salvos (deduplicados por URL canônica), em vez
+ * de apagar o que saiu da homepage, respeitando idade máxima e retenção
+ * mínima/máxima por fonte.
  */
 class NewsRepository(context: Context) {
 
     private val cacheStore = FeedCacheStore(context)
     private var memoryCache: NewsResult? = null
     private var memorySignature: String = ""
+    private var memoryForceRefresh: Boolean = false
 
     /** Último feed salvo no aparelho, para exibição imediata ao abrir. */
     fun cachedResult(): NewsResult? {
@@ -38,6 +43,7 @@ class NewsRepository(context: Context) {
         ).also {
             memoryCache = it
             memorySignature = cached.sourcesSignature
+            memoryForceRefresh = cached.forceRefresh
         }
     }
 
@@ -50,6 +56,7 @@ class NewsRepository(context: Context) {
         val cached = cachedResult()
         if (!forceRefresh && cached != null &&
             signature == memorySignature &&
+            !memoryForceRefresh &&
             now - cached.fetchedAtMillis < CACHE_TTL_MILLIS
         ) {
             return cached
@@ -81,55 +88,89 @@ class NewsRepository(context: Context) {
             ).also { memoryCache = it }
         }
 
-        // Homepage é a fonte das manchetes quentes/recentes. Cache só
-        // complementa fonte que falhou por completo: se a homepage (ou a
-        // alternativa) respondeu, itens salvos que saíram da página não
-        // voltam para disputar o topo como se ainda fossem destaque.
-        val freshHomepage = outcomes
-            .filter { !it.usedFallback }
-            .flatMap { it.items }
-        val freshFallback = outcomes
-            .filter { it.usedFallback }
-            .flatMap { it.items }
+        val activeSourceNames = sources.map { it.name }.toSet()
         val cachedByLink = cached?.items.orEmpty().associateBy { it.link }
-        val keptFromCache = cached?.items.orEmpty().filter { item ->
-            item.sourceName in failedSourceNames && !isTooOld(item, now)
+
+        // Carimba a primeira vez que cada URL foi vista, herdando o
+        // carimbo do cache quando a matéria já era conhecida. Isso permite
+        // acumular ao longo do dia e expirar sem inventar horário.
+        fun stampFirstSeen(item: NewsItem): NewsItem {
+            val inherited = cachedByLink[item.link]?.firstSeenAtMillis
+                ?.takeIf { it > 0 }
+            val firstSeen = inherited
+                ?: item.firstSeenAtMillis.takeIf { it > 0 }
+                ?: now
+            return item.copy(firstSeenAtMillis = firstSeen)
         }
-        val merged = clearRepeatedCardImages(
-            arrangeFeed(
-                homepageItems = freshHomepage.map {
-                    mergeVerifiedCachedDate(it, cachedByLink[it.link])
-                },
-                fallbackItems = freshFallback.map {
-                    mergeVerifiedCachedDate(it, cachedByLink[it.link])
-                },
-                cachedItems = keptFromCache
-            )
-        ).take(FeedCacheStore.MAX_ITEMS)
-        val enriched = enrichTopHighlightDates(merged, sources)
+
+        val freshHomepage = enrichTopHighlightDates(
+            items = fresh
+                .filter { it.origin == NewsOrigin.HOMEPAGE }
+                .map(::stampFirstSeen),
+            sources = sources
+        )
+        val freshSupplement = fresh
+            .filter { it.origin == NewsOrigin.SUPPLEMENT }
+            .map(::stampFirstSeen)
+            .filterNot { isExpired(it, now) }
+        val freshFallback = fresh
+            .filter { it.origin == NewsOrigin.FALLBACK }
+            .map(::stampFirstSeen)
+            .filterNot { isExpired(it, now) }
+
+        // Cache de todas as fontes ativas continua valendo: sair da
+        // homepage não apaga a notícia. Ela só sai por idade máxima, teto
+        // por fonte ou teto global com retenção garantida por fonte.
+        val cachedItems = cached?.items.orEmpty()
+            .filter { it.sourceName in activeSourceNames }
+            .map { item ->
+                if (item.firstSeenAtMillis > 0) {
+                    item
+                } else {
+                    item.copy(
+                        firstSeenAtMillis = cached?.fetchedAtMillis
+                            ?.takeIf { it > 0 }
+                            ?: now
+                    )
+                }
+            }
+            .filterNot { isExpired(it, now) }
+
+        val merged = mergeByPriority(
+            freshHomepage to false,
+            freshSupplement to false,
+            freshFallback to false,
+            cachedItems to true
+        )
+        val mergedByLink = merged.associateBy { it.item.link }
+        val cleaned = clearRepeatedCardImages(merged.map { it.item })
+            .mapNotNull { item ->
+                mergedByLink[item.link]?.copy(item = item)
+            }
+        val retained = retainFeed(arrangeFeed(cleaned), sources)
 
         val fetchedAt = System.currentTimeMillis()
-        cacheStore.save(enriched, fetchedAt, signature)
+        cacheStore.save(retained, fetchedAt, signature)
         return NewsResult(
-            items = enriched,
+            items = retained,
             outcomes = outcomes,
             fetchedAtMillis = fetchedAt,
-            // Itens salvos das fontes que falharam seguem mesclados ao feed.
-            hasCachedItemsFromFailedSources = keptFromCache.any { item ->
-                item.sourceName in failedSourceNames
+            hasCachedItemsFromFailedSources = merged.any { entry ->
+                entry.cacheOnly && entry.item.sourceName in failedSourceNames
             }
         ).also {
             memoryCache = it
             memorySignature = signature
+            memoryForceRefresh = false
         }
     }
 
     /**
      * Se a homepage não datou os destaques, busca metadados de publicação
      * da própria matéria só para os primeiros cards do banner/lista.
-     * Limites: poucos itens, só homepage (não fallback/cache), timeouts
-     * curtos, orçamento total de tempo e sem nova tentativa. Falha apenas
-     * mantém o card sem horário.
+     * Limites: poucos itens, só homepage fresca, timeouts curtos,
+     * orçamento total de tempo e sem nova tentativa. Falha apenas mantém
+     * o card sem horário.
      */
     private suspend fun enrichTopHighlightDates(
         items: List<NewsItem>,
@@ -138,7 +179,7 @@ class NewsRepository(context: Context) {
         val sourceByName = sources.associateBy { it.name }
         val targets = items
             .filter {
-                !it.fromFallback &&
+                it.origin == NewsOrigin.HOMEPAGE &&
                     it.position <= MAX_ENRICH_POSITION &&
                     !(it.publishedAtVerified && it.publishedAtMillis != null)
             }
@@ -176,25 +217,85 @@ class NewsRepository(context: Context) {
         }
     }
 
-    private fun isTooOld(item: NewsItem, now: Long): Boolean {
-        if (!item.publishedAtVerified) return false
-        val published = item.publishedAtMillis ?: return false
-        return now - published > MAX_ITEM_AGE_MILLIS
+    /**
+     * Expira complemento/fallback/cache por publicação verificada antiga ou
+     * por tempo desde a primeira vez que o app viu a URL. Destaque fresco da
+     * homepage não é descartado aqui: se está na página inicial agora, é
+     * destaque atual mesmo que a matéria seja mais antiga.
+     */
+    private fun isExpired(item: NewsItem, now: Long): Boolean {
+        val published = item.publishedAtMillis
+            .takeIf { item.publishedAtVerified }
+        if (published != null && now - published > MAX_ITEM_AGE_MILLIS) {
+            return true
+        }
+        return item.firstSeenAtMillis > 0 &&
+            now - item.firstSeenAtMillis > MAX_ITEM_AGE_MILLIS
     }
 
+    private data class MergedItem(
+        val item: NewsItem,
+        val cacheOnly: Boolean
+    )
+
     /**
-     * Se a homepage não trouxe data confiável nesta coleta, reaproveita
-     * apenas uma data verificada já salva para a mesma URL. Nunca usa
-     * horário de coleta/cache como se fosse publicação.
+     * Mescla por prioridade homepage > complemento > fallback > cache,
+     * deduplicando por URL canônica e por título exato dentro da mesma
+     * fonte. A ocorrência prioritária mantém posição/origem e recebe
+     * metadados que faltarem (resumo, foto, data verificada, firstSeen).
      */
-    private fun mergeVerifiedCachedDate(item: NewsItem, cached: NewsItem?): NewsItem {
-        if (item.publishedAtVerified && item.publishedAtMillis != null) return item
-        val cachedDate = cached?.publishedAtMillis
-            ?.takeIf { cached.publishedAtVerified }
-            ?: return item.copy(publishedAtMillis = null, publishedAtVerified = false)
-        return item.copy(
-            publishedAtMillis = cachedDate,
-            publishedAtVerified = true
+    private fun mergeByPriority(
+        vararg groups: Pair<List<NewsItem>, Boolean>
+    ): List<MergedItem> {
+        val byLink = LinkedHashMap<String, MergedItem>()
+        val linkBySourceTitle = mutableMapOf<String, String>()
+
+        for ((items, cacheOnly) in groups) {
+            for (item in items) {
+                val titleKey = item.sourceName.lowercase(Locale.ROOT) + "|" +
+                    normalizeForMatch(item.title)
+                val existingLink = when {
+                    byLink.containsKey(item.link) -> item.link
+                    titleKey.length > item.sourceName.length + 12 ->
+                        linkBySourceTitle[titleKey]
+                    else -> null
+                }
+                if (existingLink == null) {
+                    byLink[item.link] = MergedItem(item, cacheOnly)
+                    if (titleKey.length > item.sourceName.length + 12) {
+                        linkBySourceTitle[titleKey] = item.link
+                    }
+                } else {
+                    val existing = byLink.getValue(existingLink)
+                    byLink[existingLink] = existing.copy(
+                        item = mergeMetadata(existing.item, item)
+                    )
+                }
+            }
+        }
+        return byLink.values.toList()
+    }
+
+    private fun mergeMetadata(preferred: NewsItem, other: NewsItem): NewsItem {
+        val verifiedDate = when {
+            preferred.publishedAtVerified -> preferred.publishedAtMillis
+            other.publishedAtVerified -> other.publishedAtMillis
+            else -> null
+        }
+        val firstSeen = listOf(preferred.firstSeenAtMillis, other.firstSeenAtMillis)
+            .filter { it > 0 }
+            .minOrNull()
+            ?: 0L
+        return preferred.copy(
+            summary = when {
+                preferred.summary.isBlank() -> other.summary
+                other.summary.length > preferred.summary.length + 40 -> other.summary
+                else -> preferred.summary
+            },
+            imageUrl = preferred.imageUrl ?: other.imageUrl,
+            publishedAtMillis = verifiedDate,
+            publishedAtVerified = verifiedDate != null,
+            firstSeenAtMillis = firstSeen
         )
     }
 
@@ -204,39 +305,27 @@ class NewsRepository(context: Context) {
     /**
      * Ordena pelo destaque atual da homepage, não por um relógio inventado.
      *
-     * - Itens frescos da homepage mandam no topo, intercalados pela
-     *   posição do card em cada portal (posição 0 de cada fonte, depois
-     *   posição 1 etc.). Item sem data confiável mantém esse destaque,
-     *   sem ganhar horário nem recência artificial.
-     * - Data verificada recente dá só um pequeno empurrão dentro da
-     *   vizinhança de destaque; ela não transforma cache/fallback em
-     *   manchete principal.
-     * - Fallback e cache de fonte que falhou entram com penalidade de
-     *   posição, para não dominarem o topo.
+     * - Homepage fresca manda no topo, intercalada pela posição do card em
+     *   cada portal.
+     * - Complemento RSS entra depois dos principais destaques, na ordem do
+     *   feed, para dar quantidade ao rolar e ao filtrar por fonte.
+     * - Fallback de fonte cuja homepage falhou entra perto do topo para a
+     *   fonte não sumir.
+     * - Cache acumulado fica atrás do conteúdo fresco, ordenado por data
+     *   verificada/primeira vez vista, sem disputar o banner.
      * - Evita mais de 2 seguidas da mesma fonte quando há alternativa
      *   próxima na ordem já calculada.
      */
-    private fun arrangeFeed(
-        homepageItems: List<NewsItem>,
-        fallbackItems: List<NewsItem>,
-        cachedItems: List<NewsItem>
-    ): List<NewsItem> {
+    private fun arrangeFeed(merged: List<MergedItem>): List<NewsItem> {
         val now = System.currentTimeMillis()
-        val ranked = (
-            homepageItems.map { RankedItem(it, originPenalty = 0, minRank = 0) } +
-                fallbackItems.map {
-                    RankedItem(it, originPenalty = FALLBACK_RANK_PENALTY, minRank = 2)
-                } +
-                cachedItems.map {
-                    RankedItem(it, originPenalty = CACHE_RANK_PENALTY, minRank = 5)
-                }
-            )
-            .distinctBy { it.item.link }
+        val ranked = merged
+            .map { RankedItem(it.item, it.cacheOnly) }
             .sortedWith(
                 compareBy<RankedItem> { it.effectiveRank(now) }
-                    .thenBy { it.originPenalty }
-                    .thenBy { it.item.position }
+                    .thenBy { it.tier }
                     .thenByDescending { it.verifiedPublishedAt() ?: Long.MIN_VALUE }
+                    .thenByDescending { it.item.firstSeenAtMillis }
+                    .thenBy { it.item.position }
                     .thenBy { it.item.sourceName }
             )
             .toMutableList()
@@ -262,9 +351,16 @@ class NewsRepository(context: Context) {
 
     private data class RankedItem(
         val item: NewsItem,
-        val originPenalty: Int,
-        val minRank: Int
+        val cacheOnly: Boolean
     ) {
+        val tier: Int
+            get() = when {
+                cacheOnly -> 3
+                item.origin == NewsOrigin.HOMEPAGE -> 0
+                item.origin == NewsOrigin.FALLBACK -> 1
+                else -> 2
+            }
+
         fun verifiedPublishedAt(): Long? =
             item.publishedAtMillis.takeIf { item.publishedAtVerified }
 
@@ -281,14 +377,81 @@ class NewsRepository(context: Context) {
                     else -> 0
                 }
             }
-            return maxOf(minRank, position + originPenalty - recencyBonus)
+            return when {
+                cacheOnly -> CACHE_RANK_BASE + position.coerceAtMost(20)
+                item.origin == NewsOrigin.HOMEPAGE ->
+                    maxOf(0, position - recencyBonus)
+                item.origin == NewsOrigin.FALLBACK ->
+                    FALLBACK_RANK_BASE + position
+                else -> SUPPLEMENT_RANK_BASE + position
+            }
         }
+    }
+
+    /**
+     * Aplica teto por fonte e teto global sem deixar uma fonte sumir:
+     * primeiro garante um mínimo de cada fonte presente, depois preenche o
+     * restante na ordem do feed. A ordem final continua sendo a do feed.
+     */
+    private fun retainFeed(
+        arranged: List<NewsItem>,
+        sources: List<SourceConfig>
+    ): List<NewsItem> {
+        val counts = mutableMapOf<String, Int>()
+        val capped = arranged.filter { item ->
+            val count = counts[item.sourceName] ?: 0
+            if (count >= FeedCacheStore.MAX_ITEMS_PER_SOURCE) {
+                false
+            } else {
+                counts[item.sourceName] = count + 1
+                true
+            }
+        }
+        if (capped.size <= FeedCacheStore.MAX_ITEMS) return capped
+
+        val sourceCount = sources.size.coerceAtLeast(1)
+        val guaranteedPerSource = minOf(
+            FeedCacheStore.MIN_ITEMS_PER_SOURCE,
+            FeedCacheStore.MAX_ITEMS / sourceCount
+        ).coerceAtLeast(1)
+        val selectedLinks = mutableSetOf<String>()
+        for (source in sources) {
+            capped.asSequence()
+                .filter { it.sourceName == source.name }
+                .take(guaranteedPerSource)
+                .forEach { selectedLinks += it.link }
+        }
+        for (item in capped) {
+            if (selectedLinks.size >= FeedCacheStore.MAX_ITEMS) break
+            selectedLinks += item.link
+        }
+        return capped.filter { it.link in selectedLinks }
     }
 
     private suspend fun fetchSource(config: SourceConfig): SourceOutcome {
         val homepageFailure = try {
-            val items = fetchWithRetry { HomepageAdapter(config).fetch() }
-            return SourceOutcome(config.name, items)
+            val homepageItems = fetchWithRetry { HomepageAdapter(config).fetch() }
+            val supplementItems = if (
+                homepageItems.size < TARGET_ITEMS_PER_SOURCE &&
+                config.fallbackRssUrl != null
+            ) {
+                // Uma única requisição complementar por fonte, só quando a
+                // homepage rendeu pouco. Se ela falhar, a homepage continua
+                // valendo e nenhum aviso é mostrado por isso.
+                delay(SUPPLEMENT_SPACING_MILLIS)
+                try {
+                    fetchWithRetry {
+                        RssFallbackAdapter(config, NewsOrigin.SUPPLEMENT).fetch()
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    emptyList()
+                }
+            } else {
+                emptyList()
+            }
+            return SourceOutcome(config.name, homepageItems + supplementItems)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -301,7 +464,9 @@ class NewsRepository(context: Context) {
 
         return try {
             delay(REQUEST_SPACING_MILLIS)
-            val items = fetchWithRetry { RssFallbackAdapter(config).fetch() }
+            val items = fetchWithRetry {
+                RssFallbackAdapter(config, NewsOrigin.FALLBACK).fetch()
+            }
             // Alternativa funcionou: sem aviso de erro na tela. O card só
             // mostra o selo discreto "via fonte alternativa".
             SourceOutcome(
@@ -358,19 +523,23 @@ class NewsRepository(context: Context) {
         /** Idade máxima do cache antes de varrer as homepages de novo. */
         const val CACHE_TTL_MILLIS = 20 * 60 * 1000L
         private const val REQUEST_SPACING_MILLIS = 450L
+        private const val SUPPLEMENT_SPACING_MILLIS = 250L
         private const val RETRY_DELAY_MILLIS = 1_100L
+        /** Abaixo disso, a fonte ganha o complemento RSS de quantidade. */
+        private const val TARGET_ITEMS_PER_SOURCE = 60
         private const val MAX_ENRICH_ITEMS = 10
         private const val MAX_ENRICH_POSITION = 3
         private const val MAX_ENRICH_BUDGET_MILLIS = 9_000L
         private const val ENRICH_SPACING_MILLIS = 250L
         private const val MAX_CONSECUTIVE_SAME_SOURCE = 2
-        private const val MAX_STREAK_LOOKAHEAD = 16
-        private const val MAX_RANK_POSITION = 120
-        private const val FALLBACK_RANK_PENALTY = 3
-        private const val CACHE_RANK_PENALTY = 6
+        private const val MAX_STREAK_LOOKAHEAD = 24
+        private const val MAX_RANK_POSITION = 80
+        private const val FALLBACK_RANK_BASE = 8
+        private const val SUPPLEMENT_RANK_BASE = 18
+        private const val CACHE_RANK_BASE = 110
         private const val ONE_HOUR_MILLIS = 60L * 60 * 1000
         private const val SIX_HOURS_MILLIS = 6L * 60 * 60 * 1000
         private const val ONE_DAY_MILLIS = 24L * 60 * 60 * 1000
-        private const val MAX_ITEM_AGE_MILLIS = 7L * 24 * 60 * 60 * 1000
+        private const val MAX_ITEM_AGE_MILLIS = 3L * 24 * 60 * 60 * 1000
     }
 }

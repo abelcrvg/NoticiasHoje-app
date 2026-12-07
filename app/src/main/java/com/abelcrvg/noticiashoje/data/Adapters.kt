@@ -36,7 +36,7 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.3.3 (prototipo Android; leitor nativo com atribuicao da fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.3.4 (prototipo Android; leitor nativo com atribuicao da fonte)"
 
 internal fun httpGet(
     url: String,
@@ -86,19 +86,30 @@ internal fun httpGet(
     }
 }
 
-/** Remove parâmetros de rastreio e fragmento para deduplicar por URL canônica. */
+/**
+ * URL canônica para deduplicar a mesma matéria vinda da homepage, do RSS
+ * complementar e do cache: https, host minúsculo sem "www.", sem porta
+ * padrão, sem fragmento/barra final e sem parâmetros de rastreio.
+ */
 internal fun canonicalUrl(raw: String): String {
     return runCatching {
         val uri = URI(raw.trim())
+        val host = uri.host?.lowercase()?.removePrefix("www.")
+            ?: return@runCatching raw.trim()
         val query = uri.rawQuery
             ?.split("&")
             ?.filter { part ->
                 val key = part.substringBefore("=").lowercase()
-                !key.startsWith("utm_") && key !in setOf("fbclid", "gclid", "output", "ref")
+                !key.startsWith("utm_") && key !in setOf(
+                    "fbclid", "gclid", "output", "ref", "ocid", "outputtype"
+                )
             }
+            ?.sorted()
             ?.joinToString("&")
             ?.takeIf { it.isNotEmpty() }
-        URI(uri.scheme, uri.authority, uri.path?.trimEnd('/'), query, null).toString()
+        val port = uri.port.takeIf { it != -1 && it != 80 && it != 443 }
+        val authority = if (port == null) host else "$host:$port"
+        URI("https", authority, uri.path?.trimEnd('/'), query, null).toString()
     }.getOrDefault(raw.trim())
 }
 
@@ -489,6 +500,30 @@ internal fun inferCategory(url: String, fallback: Category): Category {
     }
 }
 
+/** Regras de caminho/host da fonte, compartilhadas por homepage e RSS direto. */
+internal fun SourceConfig.isArticleUrl(url: String): Boolean {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase() ?: return false
+    if (hostSuffixes.none { host == it || host.endsWith(".$it") }) return false
+    val path = uri.path?.lowercase() ?: return false
+    if (path.isBlank() || path == "/") return false
+    if (requiredPathPrefix != null && !path.startsWith(requiredPathPrefix)) return false
+    if (requiredPathContains != null && requiredPathContains !in path) return false
+    if (excludedPathFragments.any { it in path }) return false
+    if (listOf(
+            "/login", "/assine", "/busca", "/search", "/tag/", "/tags/",
+            "/autor/", "/feed", "/rss", "/podcast", "/newsletter"
+        ).any { it in path }
+    ) return false
+    val segments = path.split("/").filter { it.isNotBlank() }
+    if (segments.size < 2) return false
+    val last = segments.last()
+    return "noticia" in path ||
+        path.endsWith(".ghtml") || path.endsWith(".html") || path.endsWith(".htm") ||
+        segments.size >= 3 ||
+        (last.contains("-") && last.length > 15)
+}
+
 /**
  * Varredura da homepage.
  *
@@ -544,32 +579,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
         return byLink.values.toList()
     }
 
-    private fun isArticleUrl(url: String): Boolean {
-        val uri = runCatching { URI(url) }.getOrNull() ?: return false
-        val host = uri.host?.lowercase() ?: return false
-        if (config.hostSuffixes.none { host.endsWith(it) }) return false
-        val path = uri.path?.lowercase() ?: return false
-        if (path.isBlank() || path == "/") return false
-        if (config.requiredPathPrefix != null &&
-            !path.startsWith(config.requiredPathPrefix)
-        ) return false
-        if (config.requiredPathContains != null &&
-            config.requiredPathContains !in path
-        ) return false
-        if (config.excludedPathFragments.any { it in path }) return false
-        if (listOf(
-                "/login", "/assine", "/busca", "/search", "/tag/", "/tags/",
-                "/autor/", "/feed", "/rss", "/podcast", "/newsletter"
-            ).any { it in path }
-        ) return false
-        val segments = path.split("/").filter { it.isNotBlank() }
-        if (segments.size < 2) return false
-        val last = segments.last()
-        return "noticia" in path ||
-            path.endsWith(".ghtml") || path.endsWith(".html") || path.endsWith(".htm") ||
-            segments.size >= 3 ||
-            (last.contains("-") && last.length > 15)
-    }
+    private fun isArticleUrl(url: String): Boolean = config.isArticleUrl(url)
 
     private fun resolve(href: String): String? {
         val clean = decodeEntities(href.trim())
@@ -812,7 +822,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                 publishedAtVerified = publishedAt != null,
                 position = position++
             )
-            if (items.size >= MAX_ITEMS * 2) break
+            if (items.size >= MAX_ITEMS * 3) break
         }
         return items
     }
@@ -1003,16 +1013,21 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
     companion object {
         private const val MIN_TITLE = 18
         private const val MAX_TITLE = 220
-        private const val MAX_ITEMS = 60
+        private const val MAX_ITEMS = 80
         private val NAV_WORDS = listOf("assine", "entrar", "menu", "veja mais", "leia mais")
     }
 }
 
 /**
- * Fallback RSS (inclui Google News RSS). Usado só quando a varredura da
- * homepage falha ou vem vazia. Mostra título/resumo do feed e link original.
+ * RSS público da fonte (inclui Google News RSS). Entra como complemento
+ * de quantidade depois da homepage quando ela rende poucos itens, ou como
+ * fallback quando a homepage falha/vem vazia. Mostra título/resumo do feed
+ * e link original; não substitui os destaques da página inicial.
  */
-class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
+class RssFallbackAdapter(
+    private val config: SourceConfig,
+    private val origin: NewsOrigin = NewsOrigin.FALLBACK
+) : NewsSourceAdapter {
 
     override suspend fun fetch(): List<NewsItem> {
         val url = config.fallbackRssUrl
@@ -1077,8 +1092,20 @@ class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                         val cleanTitle = stripHtml(title)
                             .removeSuffix(" - ${config.name.substringBefore(" —")}")
                             .trim()
-                        val cleanLink = canonicalUrl(decodeEntities(link.trim()))
-                        if (cleanTitle.isNotBlank() && cleanLink.startsWith("http")) {
+                        val rawLink = decodeEntities(link.trim())
+                        val resolvedLink = runCatching {
+                            URI(config.homepageUrl).resolve(rawLink).toString()
+                        }.getOrDefault(rawLink)
+                        val cleanLink = canonicalUrl(resolvedLink)
+                        // RSS direto do portal segue as mesmas regras de
+                        // caminho da homepage. Google News RSS traz link de
+                        // redirecionamento do próprio Google, então não dá
+                        // para aplicar host/caminho do portal nesse caso.
+                        val isGoogleNewsFeed = config.fallbackRssUrl
+                            ?.contains("news.google.com", ignoreCase = true) == true
+                        val linkOk = cleanLink.startsWith("http") &&
+                            (isGoogleNewsFeed || config.isArticleUrl(cleanLink))
+                        if (cleanTitle.length >= 10 && linkOk) {
                             val publishedAt = parseCardPublishedAtMillis(
                                 raw = pubDate,
                                 assumeSaoPauloTimeZone = config.assumeSaoPauloTimeZone,
@@ -1094,7 +1121,7 @@ class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
                                 publishedAtMillis = publishedAt,
                                 publishedAtVerified = publishedAt != null,
                                 position = position++,
-                                fromFallback = true
+                                origin = origin
                             )
                         }
                         inItem = false
@@ -1104,7 +1131,11 @@ class RssFallbackAdapter(private val config: SourceConfig) : NewsSourceAdapter {
             }
             event = parser.next()
         }
-        return clearRepeatedCardImages(items).take(60)
+        return clearRepeatedCardImages(items).take(MAX_RSS_ITEMS)
+    }
+
+    private companion object {
+        const val MAX_RSS_ITEMS = 80
     }
 }
 

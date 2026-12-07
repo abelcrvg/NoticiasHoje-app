@@ -3,9 +3,10 @@ package com.abelcrvg.noticiashoje.data
 /**
  * Lista configurável de fontes.
  *
- * A fonte principal é sempre a varredura da página inicial pública.
- * O RSS (ou Google News RSS) entra só como fallback quando a homepage
- * bloqueia, muda de estrutura ou não rende itens aproveitáveis.
+ * A fonte principal dos destaques é sempre a varredura da página inicial
+ * pública. O RSS (ou Google News RSS) complementa a quantidade quando a
+ * homepage rende poucos itens e vira fallback quando ela bloqueia, muda
+ * de estrutura ou não rende itens aproveitáveis.
  * Para adicionar um portal, basta acrescentar um [SourceConfig] aqui.
  */
 object NewsSources {

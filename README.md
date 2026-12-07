@@ -51,10 +51,14 @@ homepage vierem sem horário, o app busca só os metadados de publicação
 dessas matérias, de forma limitada (poucos itens, timeouts curtos e
 orçamento total de tempo), sem baixar o artigo inteiro.
 
-RSS, sitemap e Google News RSS são apenas **fallback**: só entram quando a
-varredura da homepage daquela fonte falha, é bloqueada ou não rende itens
-aproveitáveis. Quando o fallback funciona, não aparece aviso de erro; o
-card só mostra o selo discreto "via fonte alternativa". Falhas transitórias
+RSS e Google News RSS são **complemento de quantidade e fallback**, nunca a
+fonte dos destaques: se a homepage de uma fonte render menos de 60 itens,
+uma única requisição ao RSS público já configurado completa a lista daquela
+fonte depois dos destaques da página inicial; se a homepage falhar, é
+bloqueada ou não render itens aproveitáveis, esse mesmo RSS vira fallback.
+Falha do complemento é isolada e não gera aviso quando a homepage funcionou.
+Quando o fallback funciona, também não aparece aviso de erro; o card só
+mostra o selo discreto "via fonte alternativa". Falhas transitórias
 de conexão/DNS/timeout ganham uma nova tentativa automática após espera
 curta (na homepage e no fallback); erros permanentes como HTTP 403/404 não
 são repetidos. Se várias fontes falharem por conexão, a tela mostra um
@@ -67,8 +71,8 @@ exclui a seção Voxel e Voxel só aceita caminhos com `/voxel/`; IGN exclui
 tags, vídeos e listas. Quando o card não traz horário confiável, ele
 continua na posição de destaque da homepage, mas sem horário exibido e
 sem recência artificial. Fallback e cache de fonte que falhou entram
-com penalidade de posição para não dominarem o topo; cache de fonte que
-respondeu não volta para a lista principal. A lista evita mais de 2
+com penalidade de posição para não dominarem o topo. O cache acumulado fica
+atrás do conteúdo fresco. A lista evita mais de 2
 notícias seguidas da mesma fonte quando há alternativa próxima.
 
 ### Leitor nativo
@@ -104,7 +108,7 @@ e é configurável: para adicionar um portal, basta acrescentar um
 `SourceConfig` com homepage, sufixo de host, categoria padrão e fallback
 opcional.
 
-| Fonte | Categoria | Homepage varrida | Fallback |
+| Fonte | Categoria | Homepage varrida | Complemento/fallback |
 | --- | --- | --- | --- |
 | G1 | Geral | https://g1.globo.com/ | RSS https://g1.globo.com/rss/g1/ |
 | UOL Notícias | Geral | https://noticias.uol.com.br/ | RSS https://rss.uol.com.br/feed/noticias.xml |
@@ -149,10 +153,14 @@ Observações sobre as fontes novas:
 - Cache persistente do feed no aparelho: ao abrir, as últimas manchetes
   aparecem imediatamente e a varredura só roda de novo se o cache tiver
   mais de 20 minutos, se atualizar manualmente ou se as fontes mudarem.
-  Ao atualizar, itens frescos da homepage têm prioridade; cache só
-  complementa fonte que falhou por completo (deduplicado por URL
-  canônica, no máximo 300 itens, descartando datados verificados com
-  mais de 7 dias). Datas salvas por versões antigas sem provenance são
+  Ao atualizar, itens frescos da homepage têm prioridade, o complemento
+  RSS completa fontes com poucos itens e as notícias já salvas continuam
+  acumuladas mesmo depois de saírem da homepage (deduplicadas por URL
+  canônica e título exato da mesma fonte). O feed retém até 80 itens por
+  fonte e 960 no total, garantindo primeiro até 50 de cada fonte presente
+  antes de preencher o restante; itens de complemento/fallback/cache
+  expiram após 72 horas da publicação verificada ou da primeira vez que o
+  app viu a URL. Datas salvas por versões antigas sem provenance são
   descartadas e o cache antigo força nova varredura; offline, o app
   mostra o último feed carregado sem inventar horário novo.
 - Leitor nativo: título, subtítulo, autor, data, imagem principal,
@@ -251,7 +259,7 @@ app/src/main/java/com/abelcrvg/noticiashoje/
 └── data/
     ├── NewsModels.kt        # NewsItem, SourceConfig, ArticleBlock/Content
     ├── Sources.kt           # fontes do app
-    ├── Adapters.kt          # varredura de homepage + fallback RSS
+    ├── Adapters.kt          # varredura de homepage + complemento/fallback RSS
     ├── ArticleExtractor.kt  # extração da matéria (JSON-LD/OG/HTML) + cache
     ├── ArticleTranslator.kt # tradução ML Kit no aparelho + detecção de inglês
     ├── ArticleSummary.kt    # resumo extrativo local + tempo de leitura

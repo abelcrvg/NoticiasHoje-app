@@ -178,7 +178,9 @@ internal fun NewsItem.toJson(): JSONObject = JSONObject()
     .put("publishedAt", publishedAtMillis?.takeIf { publishedAtVerified } ?: 0L)
     .put("publishedAtVerified", publishedAtVerified && publishedAtMillis != null)
     .put("position", position)
+    .put("origin", origin.name)
     .put("fromFallback", fromFallback)
+    .put("firstSeenAt", firstSeenAtMillis)
 
 internal fun newsItemFromJson(obj: JSONObject): NewsItem? {
     val link = obj.optString("link")
@@ -199,7 +201,15 @@ internal fun newsItemFromJson(obj: JSONObject): NewsItem? {
         publishedAtVerified = obj.optBoolean("publishedAtVerified", false) &&
             obj.optLong("publishedAt", 0L) > 0,
         position = obj.optInt("position", Int.MAX_VALUE),
-        fromFallback = obj.optBoolean("fromFallback", false)
+        origin = runCatching { NewsOrigin.valueOf(obj.optString("origin")) }
+            .getOrDefault(
+                if (obj.optBoolean("fromFallback", false)) {
+                    NewsOrigin.FALLBACK
+                } else {
+                    NewsOrigin.HOMEPAGE
+                }
+            ),
+        firstSeenAtMillis = obj.optLong("firstSeenAt", 0L)
     )
 }
 
@@ -262,7 +272,9 @@ data class CachedFeed(
     val items: List<NewsItem>,
     val fetchedAtMillis: Long,
     /** Assinatura das fontes ativas quando o cache foi gerado. */
-    val sourcesSignature: String
+    val sourcesSignature: String,
+    /** Schema antigo: mostrar offline, mas varrer de novo ao abrir. */
+    val forceRefresh: Boolean = false
 )
 
 class FeedCacheStore(context: Context) {
@@ -277,15 +289,12 @@ class FeedCacheStore(context: Context) {
             CachedFeed(
                 items = List(array.length()) { i -> newsItemFromJson(array.getJSONObject(i)) }
                     .filterNotNull(),
+                fetchedAtMillis = obj.optLong("fetchedAt", 0L),
+                sourcesSignature = obj.optString("signature"),
                 // Schema antigo: mantém os itens para leitura offline,
-                // mas força nova varredura da homepage na abertura em
-                // vez de tratar o cache como recém-atualizado.
-                fetchedAtMillis = if (obj.optInt("schemaVersion", 1) >= SCHEMA_VERSION) {
-                    obj.optLong("fetchedAt", 0L)
-                } else {
-                    0L
-                },
-                sourcesSignature = obj.optString("signature")
+                // mas força nova varredura na abertura em vez de tratar
+                // o cache como recém-atualizado.
+                forceRefresh = obj.optInt("schemaVersion", 1) < SCHEMA_VERSION
             )
         }.getOrNull()?.takeIf { it.items.isNotEmpty() }
     }
@@ -302,10 +311,15 @@ class FeedCacheStore(context: Context) {
     }
 
     companion object {
-        const val MAX_ITEMS = 300
-        // v3 força uma nova varredura após a melhoria de horário dos
-        // cards, sem apagar os itens salvos para leitura offline.
-        private const val SCHEMA_VERSION = 3
+        /** Teto global do feed salvo (todas as fontes). */
+        const val MAX_ITEMS = 960
+        /** Teto por fonte, para uma fonte não dominar o cache inteiro. */
+        const val MAX_ITEMS_PER_SOURCE = 80
+        /** Mínimo retido por fonte antes de preencher o restante do teto. */
+        const val MIN_ITEMS_PER_SOURCE = 50
+        // v4 força uma nova varredura após o complemento de quantidade
+        // e o acúmulo do cache, sem apagar itens salvos para offline.
+        private const val SCHEMA_VERSION = 4
         private const val KEY = "feed"
     }
 }

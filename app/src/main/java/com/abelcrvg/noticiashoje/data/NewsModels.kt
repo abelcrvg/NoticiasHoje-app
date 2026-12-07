@@ -48,6 +48,21 @@ data class NewsItem(
 }
 
 /**
+ * Complemento de quantidade de uma fonte: página pública de últimas
+ * notícias/editoria (HTML, extraída como a homepage) ou feed RSS público
+ * (geral, de editoria ou página seguinte de um feed WordPress).
+ * Complementos só entram depois dos destaques da homepage, em sequência,
+ * até a fonte atingir a meta de itens únicos ou o teto de requisições.
+ */
+enum class SupplementKind { RSS, LISTING }
+
+data class SupplementSource(
+    val url: String,
+    val kind: SupplementKind,
+    val label: String
+)
+
+/**
  * Configuração de uma fonte. Para adicionar um portal novo, basta acrescentar
  * um item em [NewsSources.all] — nenhum outro código precisa mudar.
  */
@@ -59,6 +74,13 @@ data class SourceConfig(
     val defaultCategory: Category,
     /** Se definido, só aceita links cujo caminho começa com este prefixo. */
     val requiredPathPrefix: String? = null,
+    /**
+     * Se definido, [requiredPathPrefix] só é exigido neste sufixo de host.
+     * Ex.: TecMundo dentro do Estadão exige "/tecmundo" em
+     * estadao.com.br, mas os links para tecmundo.com.br já são do portal
+     * e não têm esse prefixo — exigi-lo lá descartava quase tudo.
+     */
+    val requiredPathPrefixHostSuffix: String? = null,
     /** Se definido, só aceita links cujo caminho contém este trecho (ex.: "/noticia/"). */
     val requiredPathContains: String? = null,
     /** Trechos de caminho rejeitados (blogs, colunas, tags, vídeos etc.). */
@@ -70,6 +92,16 @@ data class SourceConfig(
      */
     val fallbackRssUrl: String? = null,
     val fallbackLabel: String? = null,
+    /**
+     * Complementos de quantidade além do [fallbackRssUrl], na ordem em que
+     * devem ser tentados: últimas notícias, editorias principais e feeds
+     * de editoria/páginas seguintes do próprio portal. Um único RSS costuma
+     * trazer só 10–20 itens (parte repetida da homepage), então o
+     * repositório segue complementando até a meta de itens únicos da fonte
+     * ou o teto de requisições por fonte. Falha de um complemento é
+     * isolada e não gera aviso quando a homepage funcionou.
+     */
+    val supplements: List<SupplementSource> = emptyList(),
     /**
      * Portal brasileiro conhecido: data completa com hora, mas sem offset,
      * pode ser interpretada em America/Sao_Paulo quando associada ao card.

@@ -36,7 +36,7 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.3.4 (prototipo Android; leitor nativo com atribuicao da fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.3.5 (prototipo Android; leitor nativo com atribuicao da fonte)"
 
 internal fun httpGet(
     url: String,
@@ -507,7 +507,11 @@ internal fun SourceConfig.isArticleUrl(url: String): Boolean {
     if (hostSuffixes.none { host == it || host.endsWith(".$it") }) return false
     val path = uri.path?.lowercase() ?: return false
     if (path.isBlank() || path == "/") return false
-    if (requiredPathPrefix != null && !path.startsWith(requiredPathPrefix)) return false
+    val prefixApplies = requiredPathPrefix != null &&
+        (requiredPathPrefixHostSuffix == null ||
+            host == requiredPathPrefixHostSuffix ||
+            host.endsWith(".$requiredPathPrefixHostSuffix"))
+    if (prefixApplies && !path.startsWith(requiredPathPrefix!!)) return false
     if (requiredPathContains != null && requiredPathContains !in path) return false
     if (excludedPathFragments.any { it in path }) return false
     if (listOf(
@@ -521,7 +525,39 @@ internal fun SourceConfig.isArticleUrl(url: String): Boolean {
     return "noticia" in path ||
         path.endsWith(".ghtml") || path.endsWith(".html") || path.endsWith(".htm") ||
         segments.size >= 3 ||
-        (last.contains("-") && last.length > 15)
+        (last.contains("-") && last.length > 10)
+}
+
+/**
+ * Aceitação de link vindo de RSS direto do portal. O feed já é uma lista
+ * curada de matérias do próprio site, então não se exige o formato de
+ * slug da homepage (que descartava matérias de slug curto ou permalink
+ * de um segmento só): basta host da fonte, caminho não excluído e um
+ * segmento final com cara de matéria. Regras de prefixo/contém da fonte
+ * continuam valendo.
+ */
+internal fun SourceConfig.isRssArticleUrl(url: String): Boolean {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return false
+    val host = uri.host?.lowercase() ?: return false
+    if (hostSuffixes.none { host == it || host.endsWith(".$it") }) return false
+    val path = uri.path?.lowercase() ?: return false
+    if (path.isBlank() || path == "/") return false
+    val prefixApplies = requiredPathPrefix != null &&
+        (requiredPathPrefixHostSuffix == null ||
+            host == requiredPathPrefixHostSuffix ||
+            host.endsWith(".$requiredPathPrefixHostSuffix"))
+    if (prefixApplies && !path.startsWith(requiredPathPrefix!!)) return false
+    if (requiredPathContains != null && requiredPathContains !in path) return false
+    if (excludedPathFragments.any { it in path }) return false
+    if (listOf(
+            "/login", "/assine", "/busca", "/search", "/tag/", "/tags/",
+            "/autor/", "/feed", "/rss", "/podcast", "/newsletter", "/topics/"
+        ).any { it in path }
+    ) return false
+    val segments = path.split("/").filter { it.isNotBlank() }
+    if (segments.isEmpty()) return false
+    val last = segments.last().substringBefore(".")
+    return segments.size >= 2 || last.length >= 12
 }
 
 /**
@@ -534,16 +570,26 @@ internal fun SourceConfig.isArticleUrl(url: String): Boolean {
  *    completar metadados do mesmo card e acrescentar itens não capturados
  *    como âncora, sem passar na frente dos destaques visíveis.
  */
-class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
+class HomepageAdapter(
+    private val config: SourceConfig,
+    /** Página varrida: homepage ou listagem complementar (últimas/editoria). */
+    private val pageUrl: String = config.homepageUrl,
+    private val origin: NewsOrigin = NewsOrigin.HOMEPAGE
+) : NewsSourceAdapter {
 
     override suspend fun fetch(): List<NewsItem> {
-        val html = httpGet(config.homepageUrl, "text/html,application/xhtml+xml")
+        val html = httpGet(
+            pageUrl,
+            "text/html,application/xhtml+xml",
+            connectTimeoutMillis = if (origin == NewsOrigin.HOMEPAGE) 10_000 else 6_000,
+            readTimeoutMillis = if (origin == NewsOrigin.HOMEPAGE) 12_000 else 8_000
+        )
         val items = mutableListOf<NewsItem>()
         items += extractFromAnchors(html)
         items += extractFromEmbeddedJson(html)
         val deduped = applyCardDomTimes(dedupe(items), html)
         if (deduped.isEmpty()) {
-            throw EmptySourceException("Nenhuma manchete reconhecida na página inicial")
+            throw EmptySourceException("Nenhuma manchete reconhecida na página")
         }
         // Mesma foto em várias manchetes = módulo genérico/recomendado,
         // não a imagem de cada matéria. A posição final é sequencial na
@@ -552,7 +598,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
         // inventar recência para itens sem data confiável.
         return clearRepeatedCardImages(deduped)
             .take(MAX_ITEMS)
-            .mapIndexed { index, item -> item.copy(position = index) }
+            .mapIndexed { index, item -> item.copy(position = index, origin = origin) }
     }
 
     private fun dedupe(items: List<NewsItem>): List<NewsItem> {
@@ -584,7 +630,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
     private fun resolve(href: String): String? {
         val clean = decodeEntities(href.trim())
         if (clean.isEmpty() || clean.startsWith("#") || clean.startsWith("javascript:")) return null
-        return runCatching { URI(config.homepageUrl).resolve(clean).toString() }.getOrNull()
+        return runCatching { URI(pageUrl).resolve(clean).toString() }.getOrNull()
     }
 
     // ---- JSON embutido (enriquecimento/complemento) -----------------------
@@ -920,7 +966,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
         if (items.all { it.publishedAtVerified }) return items
         val candidatesByLink = mutableMapOf<String, MutableList<Long>>()
         runCatching {
-            val doc = Jsoup.parse(html, config.homepageUrl)
+            val doc = Jsoup.parse(html, pageUrl)
             for (anchor in doc.select("a[href]")) {
                 val resolved = resolve(anchor.attr("href")) ?: continue
                 if (!isArticleUrl(resolved)) continue
@@ -1026,13 +1072,20 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
  */
 class RssFallbackAdapter(
     private val config: SourceConfig,
-    private val origin: NewsOrigin = NewsOrigin.FALLBACK
+    private val origin: NewsOrigin = NewsOrigin.FALLBACK,
+    /** Feed buscado: RSS geral, de editoria ou página seguinte do feed. */
+    private val feedUrl: String? = config.fallbackRssUrl
 ) : NewsSourceAdapter {
 
     override suspend fun fetch(): List<NewsItem> {
-        val url = config.fallbackRssUrl
+        val url = feedUrl
             ?: throw EmptySourceException("Fonte sem alternativa de atualização")
-        val xml = httpGet(url, "application/rss+xml,application/xml,text/xml")
+        val xml = httpGet(
+            url,
+            "application/rss+xml,application/xml,text/xml",
+            connectTimeoutMillis = if (origin == NewsOrigin.FALLBACK) 10_000 else 6_000,
+            readTimeoutMillis = if (origin == NewsOrigin.FALLBACK) 12_000 else 8_000
+        )
         val items = parseRss(xml)
         if (items.isEmpty()) throw EmptySourceException("Alternativa sem manchetes aproveitáveis")
         return items
@@ -1101,10 +1154,10 @@ class RssFallbackAdapter(
                         // caminho da homepage. Google News RSS traz link de
                         // redirecionamento do próprio Google, então não dá
                         // para aplicar host/caminho do portal nesse caso.
-                        val isGoogleNewsFeed = config.fallbackRssUrl
+                        val isGoogleNewsFeed = feedUrl
                             ?.contains("news.google.com", ignoreCase = true) == true
                         val linkOk = cleanLink.startsWith("http") &&
-                            (isGoogleNewsFeed || config.isArticleUrl(cleanLink))
+                            (isGoogleNewsFeed || config.isRssArticleUrl(cleanLink))
                         if (cleanTitle.length >= 10 && linkOk) {
                             val publishedAt = parseCardPublishedAtMillis(
                                 raw = pubDate,

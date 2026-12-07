@@ -10,11 +10,14 @@ import java.util.Locale
 /**
  * Busca as fontes em sequência, com espaçamento entre requisições.
  *
- * A homepage continua sendo a fonte dos destaques quentes/recentes. Se ela
- * render poucos itens, uma única requisição ao RSS público já configurado
- * complementa a quantidade daquela fonte; se a homepage falhar, esse mesmo
- * RSS vira fallback. Falha do complemento é isolada e não gera aviso quando
- * a homepage funcionou.
+ * A homepage continua sendo a fonte dos destaques quentes/recentes. Um
+ * único RSS costuma trazer só 10–20 itens, parte repetida da homepage, então
+ * a quantidade de cada fonte é complementada em sequência (RSS geral,
+ * últimas notícias/editorias e feeds de editoria ou páginas seguintes do
+ * portal) até atingir a meta de itens únicos ou o teto de requisições por
+ * fonte. Se a homepage falhar, o RSS geral vira fallback e os complementos
+ * seguintes completam a fonte do mesmo jeito. Falha de complemento é
+ * isolada e não gera aviso quando a homepage funcionou.
  *
  * O feed fica salvo no aparelho ([FeedCacheStore]): ao abrir, o app mostra
  * o cache imediatamente e só varre de novo se o cache estiver velho, se o
@@ -431,26 +434,11 @@ class NewsRepository(context: Context) {
     private suspend fun fetchSource(config: SourceConfig): SourceOutcome {
         val homepageFailure = try {
             val homepageItems = fetchWithRetry { HomepageAdapter(config).fetch() }
-            val supplementItems = if (
-                homepageItems.size < TARGET_ITEMS_PER_SOURCE &&
-                config.fallbackRssUrl != null
-            ) {
-                // Uma única requisição complementar por fonte, só quando a
-                // homepage rendeu pouco. Se ela falhar, a homepage continua
-                // valendo e nenhum aviso é mostrado por isso.
-                delay(SUPPLEMENT_SPACING_MILLIS)
-                try {
-                    fetchWithRetry {
-                        RssFallbackAdapter(config, NewsOrigin.SUPPLEMENT).fetch()
-                    }
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    emptyList()
-                }
-            } else {
-                emptyList()
-            }
+            val supplementItems = fetchSupplements(
+                config = config,
+                alreadyCollected = homepageItems,
+                includeFallbackRss = true
+            )
             return SourceOutcome(config.name, homepageItems + supplementItems)
         } catch (e: CancellationException) {
             throw e
@@ -458,31 +446,129 @@ class NewsRepository(context: Context) {
             e.toSourceFailure()
         }
 
-        if (config.fallbackRssUrl == null) {
+        if (config.fallbackRssUrl == null && config.supplements.isEmpty()) {
             return SourceOutcome(config.name, emptyList(), failure = homepageFailure)
         }
 
-        return try {
+        // Homepage falhou: o RSS geral vira fallback (selo "via fonte
+        // alternativa") e os complementos seguintes completam a quantidade
+        // da fonte até a mesma meta, sem aviso de erro se algo carregar.
+        var fallbackFailure: SourceFailure? = null
+        val fallbackItems = if (config.fallbackRssUrl == null) {
+            emptyList()
+        } else {
             delay(REQUEST_SPACING_MILLIS)
-            val items = fetchWithRetry {
-                RssFallbackAdapter(config, NewsOrigin.FALLBACK).fetch()
+            try {
+                fetchWithRetry {
+                    RssFallbackAdapter(config, NewsOrigin.FALLBACK).fetch()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                fallbackFailure = e.toSourceFailure()
+                emptyList()
             }
-            // Alternativa funcionou: sem aviso de erro na tela. O card só
-            // mostra o selo discreto "via fonte alternativa".
-            SourceOutcome(
-                sourceName = config.name,
-                items = items,
-                usedFallback = true
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            SourceOutcome(
+        }
+        val supplementItems = fetchSupplements(
+            config = config,
+            alreadyCollected = fallbackItems,
+            includeFallbackRss = false
+        )
+        val items = fallbackItems + supplementItems
+        if (items.isEmpty()) {
+            return SourceOutcome(
                 sourceName = config.name,
                 items = emptyList(),
-                failure = preferredFailure(homepageFailure, e.toSourceFailure())
+                failure = fallbackFailure
+                    ?.let { preferredFailure(homepageFailure, it) }
+                    ?: homepageFailure
             )
         }
+        return SourceOutcome(
+            sourceName = config.name,
+            items = items,
+            usedFallback = true
+        )
+    }
+
+    /**
+     * Complementa a quantidade da fonte em sequência, depois dos destaques
+     * da homepage: primeiro o RSS geral (quando [includeFallbackRss]),
+     * depois os complementos configurados (últimas notícias, editorias,
+     * feeds de editoria/páginas seguintes). Para ao atingir
+     * [TARGET_ITEMS_PER_SOURCE] itens únicos ou [MAX_SUPPLEMENTS_PER_SOURCE]
+     * requisições complementares. Cada falha é isolada; as posições dos
+     * complementos continuam em sequência para a ordem ao filtrar por fonte
+     * ser homepage, depois complementos na ordem buscada.
+     */
+    private suspend fun fetchSupplements(
+        config: SourceConfig,
+        alreadyCollected: List<NewsItem>,
+        includeFallbackRss: Boolean
+    ): List<NewsItem> {
+        val queue = mutableListOf<SupplementSource>()
+        if (includeFallbackRss && config.fallbackRssUrl != null) {
+            queue += SupplementSource(
+                url = config.fallbackRssUrl,
+                kind = SupplementKind.RSS,
+                label = config.fallbackLabel ?: "RSS da fonte"
+            )
+        }
+        queue += config.supplements.filter { it.url != config.fallbackRssUrl }
+        if (queue.isEmpty()) return emptyList()
+
+        val seenLinks = alreadyCollected.map { it.link }.toMutableSet()
+        val seenTitles = alreadyCollected
+            .map { normalizeForMatch(it.title) }
+            .filter { it.length > 12 }
+            .toMutableSet()
+        fun uniqueCount(): Int = seenLinks.size
+
+        val collected = mutableListOf<NewsItem>()
+        var nextPosition = 0
+        var requests = 0
+        for (supplement in queue) {
+            if (uniqueCount() >= TARGET_ITEMS_PER_SOURCE) break
+            if (requests >= MAX_SUPPLEMENTS_PER_SOURCE) break
+            requests++
+            delay(SUPPLEMENT_SPACING_MILLIS)
+            val items = try {
+                fetchWithRetry {
+                    when (supplement.kind) {
+                        SupplementKind.RSS -> RssFallbackAdapter(
+                            config = config,
+                            origin = NewsOrigin.SUPPLEMENT,
+                            feedUrl = supplement.url
+                        ).fetch()
+                        SupplementKind.LISTING -> HomepageAdapter(
+                            config = config,
+                            pageUrl = supplement.url,
+                            origin = NewsOrigin.SUPPLEMENT
+                        ).fetch()
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Complemento fora do ar, 404 ou sem manchetes: segue para
+                // o próximo sem derrubar a fonte nem mostrar aviso.
+                emptyList()
+            }
+            for (item in items) {
+                val titleKey = normalizeForMatch(item.title)
+                val isDuplicate = item.link in seenLinks ||
+                    (titleKey.length > 12 && titleKey in seenTitles)
+                // Duplicata ainda entra na coleta para a mesclagem
+                // completar foto/resumo/data do item já conhecido; ela só
+                // não conta para a meta de itens únicos.
+                collected += item.copy(position = nextPosition++)
+                if (!isDuplicate) {
+                    seenLinks += item.link
+                    if (titleKey.length > 12) seenTitles += titleKey
+                }
+            }
+        }
+        return collected
     }
 
     /**
@@ -525,8 +611,10 @@ class NewsRepository(context: Context) {
         private const val REQUEST_SPACING_MILLIS = 450L
         private const val SUPPLEMENT_SPACING_MILLIS = 250L
         private const val RETRY_DELAY_MILLIS = 1_100L
-        /** Abaixo disso, a fonte ganha o complemento RSS de quantidade. */
+        /** Meta de itens únicos por fonte ao complementar a quantidade. */
         private const val TARGET_ITEMS_PER_SOURCE = 60
+        /** Teto de requisições complementares por fonte em cada atualização. */
+        private const val MAX_SUPPLEMENTS_PER_SOURCE = 4
         private const val MAX_ENRICH_ITEMS = 10
         private const val MAX_ENRICH_POSITION = 3
         private const val MAX_ENRICH_BUDGET_MILLIS = 9_000L

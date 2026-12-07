@@ -51,12 +51,23 @@ homepage vierem sem horário, o app busca só os metadados de publicação
 dessas matérias, de forma limitada (poucos itens, timeouts curtos e
 orçamento total de tempo), sem baixar o artigo inteiro.
 
-RSS e Google News RSS são **complemento de quantidade e fallback**, nunca a
-fonte dos destaques: se a homepage de uma fonte render menos de 60 itens,
-uma única requisição ao RSS público já configurado completa a lista daquela
-fonte depois dos destaques da página inicial; se a homepage falhar, é
-bloqueada ou não render itens aproveitáveis, esse mesmo RSS vira fallback.
-Falha do complemento é isolada e não gera aviso quando a homepage funcionou.
+RSS, páginas de últimas notícias/editorias e Google News RSS são
+**complemento de quantidade e fallback**, nunca a fonte dos destaques.
+Um único RSS costuma trazer só 10–20 itens (parte repetida da homepage),
+então cada fonte é complementada em sequência — RSS geral, página de
+últimas notícias/editorias principais e feeds de editoria ou páginas
+seguintes do próprio portal (ex.: feed WordPress `?paged=2`) — até
+atingir a meta de 60 itens únicos por fonte ou o teto de 4 requisições
+complementares por fonte em cada atualização, com espaçamento entre
+requisições e parada assim que a meta é atingida. Complementos entram
+depois dos destaques da página inicial, deduplicados por URL canônica e
+título exato na mesma fonte, completando foto/resumo/data verificada.
+Se a homepage falhar, for bloqueada ou não render itens aproveitáveis, o
+RSS geral vira fallback e os complementos seguintes completam a fonte do
+mesmo jeito. Falha de um complemento é isolada (segue para o próximo) e
+não gera aviso quando a homepage funcionou. Fontes personalizadas tentam
+caminhos comuns da raiz do site (`/feed/`, `/ultimas-noticias/`, `/rss`)
+sem quebrar se não existirem.
 Quando o fallback funciona, também não aparece aviso de erro; o card só
 mostra o selo discreto "via fonte alternativa". Falhas transitórias
 de conexão/DNS/timeout ganham uma nova tentativa automática após espera
@@ -105,30 +116,31 @@ memória (30 minutos) só para leitura no aparelho.
 
 A lista fica em `app/src/main/java/com/abelcrvg/noticiashoje/data/Sources.kt`
 e é configurável: para adicionar um portal, basta acrescentar um
-`SourceConfig` com homepage, sufixo de host, categoria padrão e fallback
-opcional.
+`SourceConfig` com homepage, sufixo de host, categoria padrão, fallback
+e complementos opcionais.
 
-| Fonte | Categoria | Homepage varrida | Complemento/fallback |
+| Fonte | Categoria | Homepage varrida | Complementos em sequência (após a homepage) |
 | --- | --- | --- | --- |
-| G1 | Geral | https://g1.globo.com/ | RSS https://g1.globo.com/rss/g1/ |
-| UOL Notícias | Geral | https://noticias.uol.com.br/ | RSS https://rss.uol.com.br/feed/noticias.xml |
-| CNN Brasil | Geral | https://www.cnnbrasil.com.br/ | RSS https://www.cnnbrasil.com.br/feed/ |
-| Agência Brasil | Brasil | https://agenciabrasil.ebc.com.br/ | RSS https://agenciabrasil.ebc.com.br/rss/ultimasnoticias/feed.xml |
-| BBC News Brasil | Mundo | https://www.bbc.com/portuguese | RSS https://feeds.bbci.co.uk/portuguese/rss.xml |
-| ge — Globo Esporte | Esportes | https://ge.globo.com/ | Google News RSS `site:ge.globo.com` (não foi encontrado um RSS direto confiável do ge) |
-| Tecnoblog | Tecnologia | https://tecnoblog.net/ | RSS https://tecnoblog.net/feed/ |
-| Canaltech | Tecnologia | https://canaltech.com.br/ | RSS https://canaltech.com.br/rss/ |
-| TecMundo | Tecnologia | https://www.estadao.com.br/tecmundo/ | Google News RSS `site:estadao.com.br/tecmundo` |
-| IGN Brasil | Jogos | https://br.ign.com/ | RSS https://br.ign.com/feed.xml |
-| GameVicio | Jogos | https://www.gamevicio.com/ | RSS https://www.gamevicio.com/feed/ |
-| Voxel | Jogos | https://www.tecmundo.com.br/voxel | Google News RSS `site:tecmundo.com.br/voxel` |
+| G1 | Geral | https://g1.globo.com/ | RSS geral; últimas notícias; RSS de Política; RSS de Economia |
+| UOL Notícias | Geral | https://noticias.uol.com.br/ | RSS de notícias; últimas notícias; RSS de Economia; editoria de Política |
+| CNN Brasil | Geral | https://www.cnnbrasil.com.br/ | RSS geral; últimas notícias; RSS páginas 2 e 3 (`?paged=`) |
+| Agência Brasil | Brasil | https://agenciabrasil.ebc.com.br/ | RSS de últimas; RSS de Economia; RSS de Política; últimas notícias |
+| BBC News Brasil | Mundo | https://www.bbc.com/portuguese | RSS geral; Google News `site:bbc.com/portuguese`; editoria Internacional |
+| ge — Globo Esporte | Esportes | https://ge.globo.com/ | Google News `site:ge.globo.com` (sem RSS direto confiável); editoria de Futebol; Google News `site:ge.globo.com/futebol` |
+| Tecnoblog | Tecnologia | https://tecnoblog.net/ | RSS geral; RSS páginas 2 e 3; editoria de Notícias |
+| Canaltech | Tecnologia | https://canaltech.com.br/ | RSS geral; editorias de Apps e Software; RSS de Apps |
+| TecMundo | Tecnologia | https://www.estadao.com.br/tecmundo/ | Google News `site:estadao.com.br/tecmundo`; últimas notícias do TecMundo; Google News `site:tecmundo.com.br -voxel` |
+| IGN Brasil | Jogos | https://br.ign.com/ | RSS geral; página de notícias; Google News `site:br.ign.com` |
+| GameVicio | Jogos | https://www.gamevicio.com/ | RSS geral; RSS páginas 2 e 3; página 2 da listagem |
+| Voxel | Jogos | https://www.tecmundo.com.br/voxel | Google News `site:tecmundo.com.br/voxel`; últimas notícias do Voxel; Google News Voxel games |
 
 Observações sobre as fontes novas:
 
 - **TecMundo** passou a ficar dentro do portal do Estadão
   (`estadao.com.br/tecmundo`); o endereço antigo redireciona. O adaptador
-  exige o prefixo de caminho `/tecmundo` para não misturar outras editorias
-  do Estadão. Se a listagem passar a exigir assinatura/login, a fonte falha
+  exige o prefixo de caminho `/tecmundo` só dentro do Estadão, para não
+  misturar outras editorias dele; links para `tecmundo.com.br` já são do
+  portal e não têm esse prefixo. Se a listagem passar a exigir assinatura/login, a fonte falha
   isolada e entra o fallback — o app não tenta burlar isso.
 - **Voxel** é a seção de games do TecMundo; com a mudança de casa, o
   endereço `tecmundo.com.br/voxel` pode redirecionar. Os dois hosts
@@ -147,14 +159,15 @@ Observações sobre as fontes novas:
   é verificável pelo card ou pelos metadados da matéria (tempo relativo
   nas primeiras 24h; depois, data/hora no fuso do aparelho).
 - Filtro por categoria (Geral, Esportes, Brasil, Mundo, Tecnologia, Jogos)
-  e por fonte.
+  e por fonte, com a contagem de notícias de cada fonte no próprio filtro.
 - Busca por texto no título, resumo e fonte.
 - Atualização manual (botão no topo) e requisições espaçadas entre fontes.
 - Cache persistente do feed no aparelho: ao abrir, as últimas manchetes
   aparecem imediatamente e a varredura só roda de novo se o cache tiver
   mais de 20 minutos, se atualizar manualmente ou se as fontes mudarem.
-  Ao atualizar, itens frescos da homepage têm prioridade, o complemento
-  RSS completa fontes com poucos itens e as notícias já salvas continuam
+  Ao atualizar, itens frescos da homepage têm prioridade, os complementos
+  em sequência completam cada fonte até a meta de itens únicos e as
+  notícias já salvas continuam
   acumuladas mesmo depois de saírem da homepage (deduplicadas por URL
   canônica e título exato da mesma fonte). O feed retém até 80 itens por
   fonte e 960 no total, garantindo primeiro até 50 de cada fonte presente
@@ -182,8 +195,10 @@ Observações sobre as fontes novas:
   download) e tamanho do texto do leitor (85% a 150%, com prévia).
 - Fontes personalizadas: em Configurações, adicionar qualquer site pelo
   endereço (nome opcional), ativar/desativar e remover. A fonte entra na
-  varredura com o adaptador genérico de homepage e no filtro por fonte;
-  URL é validada/normalizada para https e duplicadas são recusadas.
+  varredura com o adaptador genérico de homepage e no filtro por fonte,
+  com complementos genéricos de quantidade (`/feed/`,
+  `/ultimas-noticias/`, `/rss` da raiz do site) quando existirem; URL é
+  validada/normalizada para https e duplicadas são recusadas.
 - Tradutor embutido inglês → português no leitor (ML Kit no aparelho,
   como no newsrss): modelo baixado sob demanda na primeira utilização,
   com estado de progresso/erro, opção de voltar ao texto original e cache
@@ -259,7 +274,7 @@ app/src/main/java/com/abelcrvg/noticiashoje/
 └── data/
     ├── NewsModels.kt        # NewsItem, SourceConfig, ArticleBlock/Content
     ├── Sources.kt           # fontes do app
-    ├── Adapters.kt          # varredura de homepage + complemento/fallback RSS
+    ├── Adapters.kt          # varredura de homepage/listagens + complementos RSS
     ├── ArticleExtractor.kt  # extração da matéria (JSON-LD/OG/HTML) + cache
     ├── ArticleTranslator.kt # tradução ML Kit no aparelho + detecção de inglês
     ├── ArticleSummary.kt    # resumo extrativo local + tempo de leitura

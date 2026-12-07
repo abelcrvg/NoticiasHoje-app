@@ -743,6 +743,11 @@ private fun HomeScreen(
     }
     // Mesma notícia em fontes diferentes vira um card só, com "+N fontes".
     val groups = remember(visible) { groupSimilarNews(visible) }
+    // Contagem por fonte no filtro, para conferir quantas notícias cada
+    // fonte realmente entregou.
+    val sourceCounts = remember(result) {
+        result?.items.orEmpty().groupingBy { it.sourceName }.eachCount()
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -791,14 +796,16 @@ private fun HomeScreen(
                 FilterChip(
                     selected = sourceFilter == null,
                     onClick = { onSourceChange(null) },
-                    label = { Text("Todas as fontes") }
+                    label = {
+                        Text("Todas as fontes (${result?.items?.size ?: 0})")
+                    }
                 )
             }
             items(sourceNames) { name ->
                 FilterChip(
                     selected = sourceFilter == name,
                     onClick = { onSourceChange(name) },
-                    label = { Text(name) }
+                    label = { Text("$name (${sourceCounts[name] ?: 0})") }
                 )
             }
         }

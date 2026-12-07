@@ -88,6 +88,10 @@ data class CustomSource(
         val host = runCatching { URI(homepageUrl).host?.lowercase() }.getOrNull()
             .orEmpty()
             .removePrefix("www.")
+        // Complementos genéricos de quantidade a partir da raiz do site:
+        // caminhos comuns de feed/últimas notícias. Se não existirem, a
+        // falha é isolada e a fonte continua só com a homepage.
+        val root = if (host.isBlank()) "" else "https://$host"
         return SourceConfig(
             name = name,
             homepageUrl = homepageUrl,
@@ -96,7 +100,23 @@ data class CustomSource(
             excludedPathFragments = listOf(
                 "/blog/", "/colunas/", "/coluna/", "/opiniao/", "/videos/",
                 "/podcasts/", "/tag/", "/autor/"
-            )
+            ),
+            supplements = if (root.isBlank()) {
+                emptyList()
+            } else {
+                listOf(
+                    SupplementSource(
+                        "$root/feed/", SupplementKind.RSS, "Feed do site"
+                    ),
+                    SupplementSource(
+                        "$root/ultimas-noticias/",
+                        SupplementKind.LISTING, "Últimas notícias do site"
+                    ),
+                    SupplementSource(
+                        "$root/rss", SupplementKind.RSS, "RSS do site"
+                    )
+                ).filter { it.url != homepageUrl }
+            }
         )
     }
 }
@@ -317,9 +337,9 @@ class FeedCacheStore(context: Context) {
         const val MAX_ITEMS_PER_SOURCE = 80
         /** Mínimo retido por fonte antes de preencher o restante do teto. */
         const val MIN_ITEMS_PER_SOURCE = 50
-        // v4 força uma nova varredura após o complemento de quantidade
-        // e o acúmulo do cache, sem apagar itens salvos para offline.
-        private const val SCHEMA_VERSION = 4
+        // v5 força uma nova varredura após os complementos múltiplos de
+        // quantidade por fonte, sem apagar itens salvos para offline.
+        private const val SCHEMA_VERSION = 5
         private const val KEY = "feed"
     }
 }

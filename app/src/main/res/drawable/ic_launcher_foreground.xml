@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícone genérico de jornal, sem marcas de portais. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M28,24 h44 a4,4 0 0 1 4,4 v52 a4,4 0 0 1 -4,4 h-44 a4,4 0 0 1 -4,-4 v-52 a4,4 0 0 1 4,-4 z" />
+    <path
+        android:fillColor="#0B5394"
+        android:pathData="M32,34 h36 v8 h-36 z M32,48 h36 v4 h-36 z M32,56 h36 v4 h-36 z M32,64 h24 v4 h-24 z" />
+    <path
+        android:fillColor="#F2B705"
+        android:pathData="M76,40 h8 v36 a6,6 0 0 1 -6,6 h-2 z" />
+</vector>

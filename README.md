@@ -9,10 +9,11 @@ ou WebView.
 A proposta segue a referência do app anterior do Abel, `abelcrvg/newsrss`
 (apesar do nome, não é sobre RSS: é leitura nativa), mas de forma enxuta e
 limpa, sem a complexidade que gerava problemas lá: nada de Supabase,
-background worker, clusterização ou cliente web. Varredura de homepages,
-lista cronológica misturada, leitor nativo configurável, fontes
-personalizadas, tradução no aparelho, cache persistente, ler mais tarde
-e notícias lidas em cinza.
+background worker ou cliente web. Varredura de homepages,
+lista cronológica misturada com agrupamento da mesma notícia entre
+fontes, leitor nativo configurável com resumo rápido, fontes
+personalizadas, palavras seguidas, tradução no aparelho, cache
+persistente, ler mais tarde offline e notícias lidas em cinza.
 
 **Nome provisório:** Notícias Hoje
 **Pacote:** `com.abelcrvg.noticiashoje`
@@ -152,6 +153,26 @@ Observações sobre as fontes novas:
   da tradução por artigo. A ação é destacada quando a matéria parece estar
   em inglês (domínio conhecido ou heurística de palavras), sem impedir a
   tradução manual nas demais.
+- **Resumo rápido** no topo do leitor: resumo extrativo local (sem IA
+  externa), gerado dos parágrafos extraídos e recalculado sobre o texto
+  exibido — funciona também no texto traduzido. Textos curtos não mostram
+  resumo redundante. O leitor também mostra o tempo estimado de leitura.
+- **Agrupamento da mesma notícia**: manchetes muito parecidas de fontes
+  diferentes (título normalizado, similaridade de palavras e janela de
+  36h) viram um card só com selo "+N fontes"; expandindo, dá para
+  escolher qual fonte abrir. Lidas e ler mais tarde continuam por URL.
+- **Palavras seguidas**: em Configurações, seguir palavras/frases;
+  notícias que casam no título ou resumo (ignorando acentos) ganham
+  destaque visual, selo com a palavra e filtro rápido "★ Seguindo" no
+  Início. Sem notificações.
+- **Ler mais tarde offline**: ao salvar, o artigo extraído completo
+  (blocos e metadados; imagem por URL/cache) é baixado e guardado no
+  aparelho (até 50 artigos, com limite de tamanho), com selo "baixado"
+  e abertura sem internet. Remover limpa o download; se o download
+  falhar, o item continua salvo e baixa ao abrir com internet.
+- **Restauração de posição**: a lista principal reabre onde parou e o
+  leitor restaura a fração lida de cada artigo (vale mesmo mudando o
+  tamanho da fonte). Atualização manual do feed volta ao topo.
 - Estados de carregando, erro, sem internet e erro isolado por fonte
   (uma fonte fora do ar não derruba as outras).
 
@@ -194,8 +215,11 @@ app/src/main/java/com/abelcrvg/noticiashoje/
     ├── Adapters.kt          # varredura de homepage + fallback RSS
     ├── ArticleExtractor.kt  # extração da matéria (JSON-LD/OG/HTML) + cache
     ├── ArticleTranslator.kt # tradução ML Kit no aparelho + detecção de inglês
+    ├── ArticleSummary.kt    # resumo extrativo local + tempo de leitura
+    ├── NewsGrouping.kt      # agrupamento entre fontes + palavras seguidas
     ├── Stores.kt            # configurações, fontes personalizadas, cache,
-    │                        # ler mais tarde, lidas, cache de traduções
+    │                        # ler mais tarde/offline, lidas, palavras,
+    │                        # posições de rolagem, cache de traduções
     └── NewsRepository.kt    # cache persistente, mesclagem, ordenação
 ```
 

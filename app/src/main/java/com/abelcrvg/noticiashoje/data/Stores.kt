@@ -389,3 +389,165 @@ internal fun articleContentFromJson(obj: JSONObject): ArticleContent {
         note = obj.optString("note").takeIf { it.isNotBlank() }
     )
 }
+
+// ---------------------------------------------------------------------------
+// Palavras-chave seguidas
+// ---------------------------------------------------------------------------
+
+class KeywordStore(context: Context) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences("palavras_seguidas", Context.MODE_PRIVATE)
+
+    fun load(): List<String> {
+        val raw = prefs.getString(KEY, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i -> array.optString(i) }
+                .filter { it.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
+    fun save(keywords: List<String>) {
+        val array = JSONArray()
+        keywords.distinctBy { it.lowercase() }.take(MAX_KEYWORDS)
+            .forEach { array.put(it) }
+        prefs.edit().putString(KEY, array.toString()).apply()
+    }
+
+    companion object {
+        const val MAX_KEYWORDS = 30
+        private const val KEY = "palavras"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Artigos baixados para ler mais tarde offline
+// ---------------------------------------------------------------------------
+
+/**
+ * Texto completo extraído dos itens de "Ler mais tarde", guardado no
+ * aparelho para abrir sem internet. A imagem continua por URL (cache do
+ * carregador de imagens); o texto e os metadados ficam locais.
+ */
+class OfflineArticleStore(context: Context) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences("artigos_offline", Context.MODE_PRIVATE)
+
+    fun load(link: String): ArticleContent? {
+        val raw = prefs.getString(KEY, null) ?: return null
+        return runCatching {
+            val entry = JSONObject(raw).optJSONObject(link) ?: return null
+            articleContentFromJson(entry.getJSONObject("content"))
+        }.getOrNull()
+    }
+
+    fun downloadedLinks(): Set<String> {
+        val raw = prefs.getString(KEY, null) ?: return emptySet()
+        return runCatching { JSONObject(raw).keys().asSequence().toSet() }
+            .getOrDefault(emptySet())
+    }
+
+    /** Retorna false se o artigo for grande demais para guardar. */
+    fun save(link: String, content: ArticleContent): Boolean {
+        val contentJson = content.toJson()
+        if (contentJson.toString().length > MAX_ARTICLE_CHARS) return false
+        return runCatching {
+            val root = prefs.getString(KEY, null)?.let { JSONObject(it) } ?: JSONObject()
+            root.put(
+                link,
+                JSONObject()
+                    .put("savedAt", System.currentTimeMillis())
+                    .put("content", contentJson)
+            )
+            prune(root)
+            prefs.edit().putString(KEY, root.toString()).apply()
+            true
+        }.getOrDefault(false)
+    }
+
+    fun remove(link: String) {
+        runCatching {
+            val raw = prefs.getString(KEY, null) ?: return
+            val root = JSONObject(raw)
+            if (root.has(link)) {
+                root.remove(link)
+                prefs.edit().putString(KEY, root.toString()).apply()
+            }
+        }
+    }
+
+    /** Limita quantidade e tamanho total, removendo os mais antigos. */
+    private fun prune(root: JSONObject) {
+        fun oldestFirst(): List<String> = root.keys().asSequence().toList()
+            .sortedBy { root.optJSONObject(it)?.optLong("savedAt", 0L) ?: 0L }
+
+        while (root.length() > MAX_ARTICLES) {
+            root.remove(oldestFirst().first())
+        }
+        while (root.length() > 1 && root.toString().length > MAX_TOTAL_CHARS) {
+            root.remove(oldestFirst().first())
+        }
+    }
+
+    private companion object {
+        const val KEY = "artigos"
+        const val MAX_ARTICLES = 50
+        const val MAX_ARTICLE_CHARS = 400_000
+        const val MAX_TOTAL_CHARS = 8_000_000
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Posições de rolagem (lista principal e leitor)
+// ---------------------------------------------------------------------------
+
+class PositionStore(context: Context) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences("posicoes", Context.MODE_PRIVATE)
+
+    /** Índice e deslocamento do primeiro item visível da lista principal. */
+    fun loadFeedPosition(): Pair<Int, Int> =
+        prefs.getInt(KEY_FEED_INDEX, 0) to prefs.getInt(KEY_FEED_OFFSET, 0)
+
+    fun saveFeedPosition(index: Int, offset: Int) {
+        prefs.edit()
+            .putInt(KEY_FEED_INDEX, index.coerceAtLeast(0))
+            .putInt(KEY_FEED_OFFSET, offset.coerceAtLeast(0))
+            .apply()
+    }
+
+    /** Fração lida do artigo (0..1), para restaurar mesmo com outra fonte. */
+    fun loadReaderFraction(link: String): Float {
+        val raw = prefs.getString(KEY_READER, null) ?: return 0f
+        return runCatching {
+            JSONObject(raw).optJSONObject(link)?.optDouble("fraction", 0.0)?.toFloat() ?: 0f
+        }.getOrDefault(0f).coerceIn(0f, 1f)
+    }
+
+    fun saveReaderFraction(link: String, fraction: Float) {
+        runCatching {
+            val root = prefs.getString(KEY_READER, null)?.let { JSONObject(it) }
+                ?: JSONObject()
+            root.put(
+                link,
+                JSONObject()
+                    .put("fraction", fraction.coerceIn(0f, 1f).toDouble())
+                    .put("savedAt", System.currentTimeMillis())
+            )
+            val keys = root.keys().asSequence().toList()
+            if (keys.size > MAX_READER_ENTRIES) {
+                keys.sortedBy { root.optJSONObject(it)?.optLong("savedAt", 0L) ?: 0L }
+                    .take(keys.size - MAX_READER_ENTRIES)
+                    .forEach { root.remove(it) }
+            }
+            prefs.edit().putString(KEY_READER, root.toString()).apply()
+        }
+    }
+
+    private companion object {
+        const val KEY_FEED_INDEX = "feed_indice"
+        const val KEY_FEED_OFFSET = "feed_deslocamento"
+        const val KEY_READER = "leitor_fracoes"
+        const val MAX_READER_ENTRIES = 100
+    }
+}

@@ -26,6 +26,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -36,6 +39,9 @@ import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MarkEmailUnread
 import androidx.compose.material.icons.filled.OpenInNew
@@ -43,6 +49,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -78,6 +85,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -96,21 +104,27 @@ import com.abelcrvg.noticiashoje.data.AppSettings
 import com.abelcrvg.noticiashoje.data.ArticleBlock
 import com.abelcrvg.noticiashoje.data.ArticleContent
 import com.abelcrvg.noticiashoje.data.ArticleRepository
+import com.abelcrvg.noticiashoje.data.ArticleSummaryGenerator
 import com.abelcrvg.noticiashoje.data.ArticleTranslator
 import com.abelcrvg.noticiashoje.data.Category
 import com.abelcrvg.noticiashoje.data.CustomSource
 import com.abelcrvg.noticiashoje.data.CustomSourcesStore
+import com.abelcrvg.noticiashoje.data.KeywordStore
 import com.abelcrvg.noticiashoje.data.NewsItem
 import com.abelcrvg.noticiashoje.data.NewsRepository
 import com.abelcrvg.noticiashoje.data.NewsResult
 import com.abelcrvg.noticiashoje.data.NewsSources
+import com.abelcrvg.noticiashoje.data.OfflineArticleStore
+import com.abelcrvg.noticiashoje.data.PositionStore
 import com.abelcrvg.noticiashoje.data.ReadStore
 import com.abelcrvg.noticiashoje.data.ReaderFont
 import com.abelcrvg.noticiashoje.data.SavedStore
 import com.abelcrvg.noticiashoje.data.SettingsStore
 import com.abelcrvg.noticiashoje.data.ThemeMode
 import com.abelcrvg.noticiashoje.data.TranslationCacheStore
+import com.abelcrvg.noticiashoje.data.groupSimilarNews
 import com.abelcrvg.noticiashoje.data.looksEnglish
+import com.abelcrvg.noticiashoje.data.matchedKeyword
 import com.abelcrvg.noticiashoje.data.normalizeHomepageUrl
 import com.abelcrvg.noticiashoje.data.suggestedSourceName
 import kotlinx.coroutines.launch
@@ -118,6 +132,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -186,6 +201,10 @@ private fun NoticiasHojeApp(
     val savedStore = remember { SavedStore(context) }
     val readStore = remember { ReadStore(context) }
     val customSourcesStore = remember { CustomSourcesStore(context) }
+    val keywordStore = remember { KeywordStore(context) }
+    val offlineStore = remember { OfflineArticleStore(context) }
+    val positionStore = remember { PositionStore(context) }
+    val articleRepository = remember { ArticleRepository() }
     val scope = rememberCoroutineScope()
 
     var customSources by remember { mutableStateOf(customSourcesStore.load()) }
@@ -200,6 +219,26 @@ private fun NoticiasHojeApp(
     var readItems by remember { mutableStateOf(readStore.load()) }
     var selected by remember { mutableStateOf<NewsItem?>(null) }
     var tab by remember { mutableStateOf(AppTab.INICIO) }
+    var keywords by remember { mutableStateOf(keywordStore.load()) }
+    var followingOnly by remember { mutableStateOf(false) }
+    var downloadedLinks by remember { mutableStateOf(offlineStore.downloadedLinks()) }
+
+    // Posição da lista principal restaurada ao reabrir o app.
+    val initialFeedPosition = remember { positionStore.loadFeedPosition() }
+    val feedListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = initialFeedPosition.first.coerceIn(
+            0, (result?.items?.size ?: 1).minus(1).coerceAtLeast(0)
+        ),
+        initialFirstVisibleItemScrollOffset = initialFeedPosition.second
+    )
+    LaunchedEffect(feedListState) {
+        snapshotFlow {
+            feedListState.firstVisibleItemIndex to
+                feedListState.firstVisibleItemScrollOffset
+        }.collect { (index, offset) ->
+            positionStore.saveFeedPosition(index, offset)
+        }
+    }
 
     fun activeSources() = NewsSources.all +
         customSources.filter { it.enabled }.map { it.toSourceConfig() }
@@ -208,7 +247,12 @@ private fun NoticiasHojeApp(
         scope.launch {
             if (result == null) loading = true else refreshing = true
             runCatching { repository.load(activeSources(), forceRefresh = force) }
-                .onSuccess { result = it }
+                .onSuccess {
+                    result = it
+                    // Atualização manual: volta ao topo, sem restaurar
+                    // a posição antiga sobre um feed novo.
+                    if (force) feedListState.scrollToItem(0)
+                }
             loading = false
             refreshing = false
         }
@@ -229,13 +273,45 @@ private fun NoticiasHojeApp(
         refresh(force = true)
     }
 
-    fun toggleSaved(item: NewsItem) {
-        saved = if (saved.any { it.link == item.link }) {
-            saved.filterNot { it.link == item.link }
-        } else {
-            listOf(item) + saved
+    fun downloadForOffline(item: NewsItem) {
+        scope.launch {
+            runCatching { articleRepository.load(item) }
+                .onSuccess { content ->
+                    // Só guarda se o item continuar salvo.
+                    if (savedStore.load().any { it.link == item.link }) {
+                        offlineStore.save(item.link, content)
+                        downloadedLinks = offlineStore.downloadedLinks()
+                    }
+                }
+            // Falha de download não perde o item salvo: ele fica sem o
+            // selo "baixado" e pode ser baixado ao abrir com internet.
         }
-        savedStore.save(saved)
+    }
+
+    fun toggleSaved(item: NewsItem) {
+        if (saved.any { it.link == item.link }) {
+            saved = saved.filterNot { it.link == item.link }
+            savedStore.save(saved)
+            offlineStore.remove(item.link)
+            downloadedLinks = offlineStore.downloadedLinks()
+        } else {
+            saved = listOf(item) + saved
+            savedStore.save(saved)
+            downloadForOffline(item)
+        }
+    }
+
+    fun onReaderContentLoaded(item: NewsItem, content: ArticleContent) {
+        if (saved.any { it.link == item.link } && item.link !in downloadedLinks) {
+            offlineStore.save(item.link, content)
+            downloadedLinks = offlineStore.downloadedLinks()
+        }
+    }
+
+    fun updateKeywords(updated: List<String>) {
+        keywords = updated
+        keywordStore.save(updated)
+        if (updated.isEmpty()) followingOnly = false
     }
 
     fun markRead(item: NewsItem) {
@@ -312,7 +388,19 @@ private fun NoticiasHojeApp(
                     item = current,
                     settings = settings,
                     isSaved = current.link in savedLinks,
-                    onToggleSaved = { toggleSaved(current) }
+                    onToggleSaved = { toggleSaved(current) },
+                    offlineContent = remember(current.link, downloadedLinks) {
+                        offlineStore.load(current.link)
+                    },
+                    initialFraction = remember(current.link) {
+                        positionStore.loadReaderFraction(current.link)
+                    },
+                    onFractionChange = { fraction ->
+                        positionStore.saveReaderFraction(current.link, fraction)
+                    },
+                    onContentLoaded = { content ->
+                        onReaderContentLoaded(current, content)
+                    }
                 )
 
                 tab == AppTab.INICIO -> HomeScreen(
@@ -331,7 +419,12 @@ private fun NoticiasHojeApp(
                     onToggleSaved = ::toggleSaved,
                     onMarkUnread = ::markUnread,
                     onOpen = ::open,
-                    onRetry = { refresh(force = true) }
+                    onRetry = { refresh(force = true) },
+                    listState = feedListState,
+                    keywords = keywords,
+                    followingOnly = followingOnly,
+                    onFollowingChange = { followingOnly = it },
+                    downloadedLinks = downloadedLinks
                 )
 
                 tab == AppTab.LER_MAIS_TARDE -> SavedListScreen(
@@ -342,7 +435,9 @@ private fun NoticiasHojeApp(
                     readLinks = readLinks,
                     onToggleSaved = ::toggleSaved,
                     onMarkUnread = ::markUnread,
-                    onOpen = ::open
+                    onOpen = ::open,
+                    downloadedLinks = downloadedLinks,
+                    keywords = keywords
                 )
 
                 tab == AppTab.LIDAS -> SavedListScreen(
@@ -353,14 +448,18 @@ private fun NoticiasHojeApp(
                     readLinks = readLinks,
                     onToggleSaved = ::toggleSaved,
                     onMarkUnread = ::markUnread,
-                    onOpen = ::open
+                    onOpen = ::open,
+                    downloadedLinks = downloadedLinks,
+                    keywords = keywords
                 )
 
                 else -> SettingsScreen(
                     settings = settings,
                     onSettingsChange = onSettingsChange,
                     customSources = customSources,
-                    onCustomSourcesChange = ::updateCustomSources
+                    onCustomSourcesChange = ::updateCustomSources,
+                    keywords = keywords,
+                    onKeywordsChange = ::updateKeywords
                 )
             }
         }
@@ -385,7 +484,12 @@ private fun HomeScreen(
     onToggleSaved: (NewsItem) -> Unit,
     onMarkUnread: (NewsItem) -> Unit,
     onOpen: (NewsItem) -> Unit,
-    onRetry: () -> Unit
+    onRetry: () -> Unit,
+    listState: LazyListState,
+    keywords: List<String>,
+    followingOnly: Boolean,
+    onFollowingChange: (Boolean) -> Unit,
+    downloadedLinks: Set<String>
 ) {
     val visible = result?.items.orEmpty().filter { item ->
         val categoryOk = categoryFilter.category == null || item.category == categoryFilter.category
@@ -394,8 +498,11 @@ private fun HomeScreen(
             item.title.contains(query, ignoreCase = true) ||
             item.summary.contains(query, ignoreCase = true) ||
             item.sourceName.contains(query, ignoreCase = true)
-        categoryOk && sourceOk && queryOk
+        val followingOk = !followingOnly || matchedKeyword(item, keywords) != null
+        categoryOk && sourceOk && queryOk && followingOk
     }
+    // Mesma notícia em fontes diferentes vira um card só, com "+N fontes".
+    val groups = remember(visible) { groupSimilarNews(visible) }
 
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -420,6 +527,13 @@ private fun HomeScreen(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            item {
+                FilterChip(
+                    selected = followingOnly,
+                    onClick = { onFollowingChange(!followingOnly) },
+                    label = { Text("★ Seguindo") }
+                )
+            }
             items(CategoryFilter.entries) { filter ->
                 FilterChip(
                     selected = categoryFilter == filter,
@@ -481,7 +595,10 @@ private fun HomeScreen(
             visible.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (query.isNotBlank()) {
+                        text = if (followingOnly && keywords.isEmpty()) {
+                            "Você ainda não segue nenhuma palavra. " +
+                                "Adicione em Configurações, em Palavras seguidas."
+                        } else if (query.isNotBlank()) {
                             "Nada encontrado para \"$query\"."
                         } else {
                             "Nenhuma notícia neste filtro."
@@ -493,6 +610,7 @@ private fun HomeScreen(
 
             else -> {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -514,14 +632,24 @@ private fun HomeScreen(
                             }
                         }
                     }
-                    items(visible, key = { it.link }) { item ->
+                    items(groups, key = { it.primary.link }) { group ->
+                        val item = group.primary
                         NewsCard(
                             item = item,
                             isSaved = item.link in savedLinks,
                             isRead = item.link in readLinks,
                             onToggleSaved = { onToggleSaved(item) },
                             onMarkUnread = { onMarkUnread(item) },
-                            onOpen = { onOpen(item) }
+                            onOpen = { onOpen(item) },
+                            groupOthers = group.others,
+                            savedLinks = savedLinks,
+                            readLinks = readLinks,
+                            onOpenOther = onOpen,
+                            onToggleSavedOther = onToggleSaved,
+                            followedKeyword = group.all.firstNotNullOfOrNull {
+                                matchedKeyword(it, keywords)
+                            },
+                            isDownloaded = item.link in downloadedLinks
                         )
                     }
                 }
@@ -539,7 +667,9 @@ private fun SavedListScreen(
     readLinks: Set<String>,
     onToggleSaved: (NewsItem) -> Unit,
     onMarkUnread: (NewsItem) -> Unit,
-    onOpen: (NewsItem) -> Unit
+    onOpen: (NewsItem) -> Unit,
+    downloadedLinks: Set<String> = emptySet(),
+    keywords: List<String> = emptyList()
 ) {
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -569,7 +699,9 @@ private fun SavedListScreen(
                 isRead = item.link in readLinks,
                 onToggleSaved = { onToggleSaved(item) },
                 onMarkUnread = { onMarkUnread(item) },
-                onOpen = { onOpen(item) }
+                onOpen = { onOpen(item) },
+                followedKeyword = matchedKeyword(item, keywords),
+                isDownloaded = item.link in downloadedLinks
             )
         }
     }
@@ -582,8 +714,16 @@ private fun NewsCard(
     isRead: Boolean,
     onToggleSaved: () -> Unit,
     onMarkUnread: () -> Unit,
-    onOpen: () -> Unit
+    onOpen: () -> Unit,
+    groupOthers: List<NewsItem> = emptyList(),
+    savedLinks: Set<String> = emptySet(),
+    readLinks: Set<String> = emptySet(),
+    onOpenOther: (NewsItem) -> Unit = {},
+    onToggleSavedOther: (NewsItem) -> Unit = {},
+    followedKeyword: String? = null,
+    isDownloaded: Boolean = false
 ) {
+    var groupExpanded by remember(item.link) { mutableStateOf(false) }
     // Notícia lida fica em cinza: textos esmaecidos e imagem dessaturada.
     val titleColor = if (isRead) {
         MaterialTheme.colorScheme.onSurfaceVariant
@@ -598,7 +738,16 @@ private fun NewsCard(
         MaterialTheme.colorScheme.primary
     }
 
-    Card(modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen)) {
+    Card(
+        modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
+        colors = if (followedKeyword != null && !isRead) {
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.secondaryContainer
+            )
+        } else {
+            CardDefaults.cardColors()
+        }
+    ) {
         Column {
             if (!item.imageUrl.isNullOrBlank()) {
                 AsyncImage(
@@ -681,6 +830,129 @@ private fun NewsCard(
                     style = MaterialTheme.typography.bodySmall,
                     color = secondaryColor
                 )
+                if (followedKeyword != null || isDownloaded || groupOthers.isNotEmpty()) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (followedKeyword != null) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Filled.Star,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = " $followedKeyword",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        if (isDownloaded) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Filled.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = secondaryColor
+                                )
+                                Text(
+                                    text = " baixado",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = secondaryColor
+                                )
+                            }
+                        }
+                        if (groupOthers.isNotEmpty()) {
+                            TextButton(
+                                onClick = { groupExpanded = !groupExpanded },
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                            ) {
+                                Text(
+                                    if (groupExpanded) {
+                                        "Ocultar fontes"
+                                    } else {
+                                        "+${groupOthers.size} fontes"
+                                    }
+                                )
+                                Icon(
+                                    imageVector = if (groupExpanded) {
+                                        Icons.Filled.ExpandLess
+                                    } else {
+                                        Icons.Filled.ExpandMore
+                                    },
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+                if (groupExpanded && groupOthers.isNotEmpty()) {
+                    Spacer(Modifier.height(6.dp))
+                    HorizontalDivider()
+                    groupOthers.forEach { other ->
+                        val otherRead = other.link in readLinks
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpenOther(other) }
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = other.sourceName,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (otherRead) {
+                                        secondaryColor
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    }
+                                )
+                                Text(
+                                    text = other.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = if (otherRead) {
+                                        secondaryColor
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                formatTime(other.publishedAtMillis)?.let { time ->
+                                    Text(
+                                        text = if (otherRead) "$time • lida" else time,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = secondaryColor
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = { onToggleSavedOther(other) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (other.link in savedLinks) {
+                                        Icons.Filled.Bookmark
+                                    } else {
+                                        Icons.Filled.BookmarkBorder
+                                    },
+                                    contentDescription = "Salvar ${other.sourceName} para ler mais tarde",
+                                    tint = secondaryColor
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -692,8 +964,12 @@ private fun SettingsScreen(
     settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit,
     customSources: List<CustomSource>,
-    onCustomSourcesChange: (List<CustomSource>) -> Unit
+    onCustomSourcesChange: (List<CustomSource>) -> Unit,
+    keywords: List<String>,
+    onKeywordsChange: (List<String>) -> Unit
 ) {
+    var newKeyword by remember { mutableStateOf("") }
+    var keywordError by remember { mutableStateOf<String?>(null) }
     var newSourceName by remember { mutableStateOf("") }
     var newSourceUrl by remember { mutableStateOf("") }
     var sourceError by remember { mutableStateOf<String?>(null) }
@@ -774,6 +1050,74 @@ private fun SettingsScreen(
                 fontFamily = settings.readerFont.family,
                 fontSize = (19 * settings.readerFontScale).sp,
                 lineHeight = (32 * settings.readerFontScale).sp
+            )
+        }
+
+        HorizontalDivider()
+        SettingsSectionTitle("Palavras seguidas")
+        Text(
+            text = "Notícias com essas palavras no título ou resumo ganham " +
+                "destaque na lista e aparecem no filtro ★ Seguindo.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OutlinedTextField(
+                value = newKeyword,
+                onValueChange = { newKeyword = it },
+                modifier = Modifier.weight(1f),
+                label = { Text("Palavra ou frase") },
+                placeholder = { Text("Ex.: Flamengo, tecnologia") },
+                singleLine = true,
+                isError = keywordError != null,
+                supportingText = {
+                    if (keywordError != null) Text(keywordError!!)
+                }
+            )
+            Button(onClick = {
+                val keyword = newKeyword.trim()
+                when {
+                    keyword.length < 2 ->
+                        keywordError = "Digite pelo menos 2 letras."
+                    keywords.any { it.equals(keyword, ignoreCase = true) } ->
+                        keywordError = "Você já segue essa palavra."
+                    keywords.size >= KeywordStore.MAX_KEYWORDS ->
+                        keywordError = "Limite de ${KeywordStore.MAX_KEYWORDS} palavras."
+                    else -> {
+                        keywordError = null
+                        newKeyword = ""
+                        onKeywordsChange(keywords + keyword)
+                    }
+                }
+            }) {
+                Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Text("  Seguir")
+            }
+        }
+        if (keywords.isEmpty()) {
+            Text(
+                "Nenhuma palavra seguida ainda.",
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        } else {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(keywords) { keyword ->
+                    FilterChip(
+                        selected = true,
+                        onClick = {
+                            onKeywordsChange(keywords.filterNot { it == keyword })
+                        },
+                        label = { Text("★ $keyword  ✕") }
+                    )
+                }
+            }
+            Text(
+                "Toque numa palavra para deixar de seguir.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
@@ -905,7 +1249,11 @@ private fun ReaderScreen(
     item: NewsItem,
     settings: AppSettings,
     isSaved: Boolean,
-    onToggleSaved: () -> Unit
+    onToggleSaved: () -> Unit,
+    offlineContent: ArticleContent? = null,
+    initialFraction: Float = 0f,
+    onFractionChange: (Float) -> Unit = {},
+    onContentLoaded: (ArticleContent) -> Unit = {}
 ) {
     val context = LocalContext.current
     val articleRepository = remember { ArticleRepository() }
@@ -913,11 +1261,16 @@ private fun ReaderScreen(
     var state by remember(item.link) { mutableStateOf<ReaderState>(ReaderState.Loading) }
 
     LaunchedEffect(item.link, retryKey) {
+        // Item baixado para ler mais tarde abre do aparelho, sem internet.
+        if (retryKey == 0 && offlineContent != null) {
+            state = ReaderState.Success(offlineContent)
+            return@LaunchedEffect
+        }
         state = ReaderState.Loading
         state = try {
-            ReaderState.Success(
-                articleRepository.load(item, forceRefresh = retryKey > 0)
-            )
+            val content = articleRepository.load(item, forceRefresh = retryKey > 0)
+            onContentLoaded(content)
+            ReaderState.Success(content)
         } catch (e: Exception) {
             ReaderState.Error(
                 e.message ?: "Não foi possível carregar esta matéria no leitor."
@@ -1000,7 +1353,9 @@ private fun ReaderScreen(
                 isSaved = isSaved,
                 onToggleSaved = onToggleSaved,
                 onShare = ::share,
-                onOpenOriginal = ::openOriginal
+                onOpenOriginal = ::openOriginal,
+                initialFraction = initialFraction,
+                onFractionChange = onFractionChange
             )
         }
     }
@@ -1049,7 +1404,9 @@ private fun ArticleReader(
     isSaved: Boolean,
     onToggleSaved: () -> Unit,
     onShare: () -> Unit,
-    onOpenOriginal: () -> Unit
+    onOpenOriginal: () -> Unit,
+    initialFraction: Float = 0f,
+    onFractionChange: (Float) -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1062,6 +1419,12 @@ private fun ArticleReader(
 
     val displayed = if (showingTranslated) translated ?: content else content
     val english = remember(item.link, content) { looksEnglish(item, content) }
+    val summaryBullets = remember(displayed) {
+        ArticleSummaryGenerator.generate(displayed)
+    }
+    val readingMinutes = remember(displayed) {
+        ArticleSummaryGenerator.readingMinutes(displayed)
+    }
 
     fun translate() {
         if (translated != null) {
@@ -1092,11 +1455,39 @@ private fun ArticleReader(
     // máximo. Como o ScrollState já considera altura da viewport, paddings
     // e o tamanho atual do conteúdo (inclusive mudança de fonte), no fim
     // do texto a barra chega a 100%. Se couber sem rolagem, mostra 100%.
-    val scrollState = rememberScrollState()
-    val progress by remember {
+    val scrollState = remember(item.link) { ScrollState(0) }
+    val progress by remember(item.link) {
         derivedStateOf {
             val max = scrollState.maxValue
-            if (max <= 0) 1f else (scrollState.value.toFloat() / max).coerceIn(0f, 1f)
+            when {
+                max <= 0 -> 1f
+                max == Int.MAX_VALUE -> 0f // ainda sem medição do conteúdo
+                else -> (scrollState.value.toFloat() / max).coerceIn(0f, 1f)
+            }
+        }
+    }
+
+    // Restaura onde parou, pela fração lida (vale mesmo se o tamanho da
+    // fonte tiver mudado desde a última leitura).
+    var positionRestored by remember(item.link) { mutableStateOf(false) }
+    LaunchedEffect(scrollState.maxValue) {
+        val max = scrollState.maxValue
+        if (!positionRestored && max in 1 until Int.MAX_VALUE) {
+            if (initialFraction > 0f) {
+                scrollState.scrollTo((initialFraction * max).roundToInt())
+            }
+            positionRestored = true
+        } else if (!positionRestored && max == 0) {
+            positionRestored = true
+        }
+    }
+    LaunchedEffect(scrollState) {
+        var lastSaved = initialFraction
+        snapshotFlow { progress }.collect { fraction ->
+            if (abs(fraction - lastSaved) >= 0.01f) {
+                lastSaved = fraction
+                onFractionChange(fraction)
+            }
         }
     }
 
@@ -1143,7 +1534,8 @@ private fun ArticleReader(
                 }
                 val byline = listOfNotNull(
                     displayed.author?.takeIf { it.isNotBlank() }?.let { "Por $it" },
-                    formatTime(displayed.publishedAtMillis)
+                    formatTime(displayed.publishedAtMillis),
+                    "$readingMinutes min de leitura"
                 ).joinToString(" • ")
                 if (byline.isNotBlank()) {
                     Text(
@@ -1164,6 +1556,43 @@ private fun ArticleReader(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+                if (summaryBullets.isNotEmpty()) {
+                    Card(
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Resumo rápido",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            summaryBullets.forEach { bullet ->
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = "•",
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFamily = settings.readerFont.family,
+                                        fontSize = (16 * settings.readerFontScale).sp,
+                                        lineHeight = (24 * settings.readerFontScale).sp
+                                    )
+                                    Text(
+                                        text = bullet,
+                                        fontFamily = settings.readerFont.family,
+                                        fontSize = (16 * settings.readerFontScale).sp,
+                                        lineHeight = (24 * settings.readerFontScale).sp
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
                 Row(

@@ -343,7 +343,7 @@ class HomepageAdapter(private val config: SourceConfig) : NewsSourceAdapter {
 
     /** Portais como UOL/G1 expõem a data de publicação no caminho da URL. */
     private fun dateFromUrl(url: String): Long? {
-        val match = Regex("/(20\d{2})/(\d{2})/(\d{2})/").find(url) ?: return null
+        val match = Regex("""/(20\d{2})/(\d{2})/(\d{2})/""").find(url) ?: return null
         return parseDateToMillis(
             "${match.groupValues[1]}-${match.groupValues[2]}-${match.groupValues[3]} 00:00:00"
         )

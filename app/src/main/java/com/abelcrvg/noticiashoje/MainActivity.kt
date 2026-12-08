@@ -950,12 +950,6 @@ private fun NoticiasHojeApp(
                     onHideReadChange = { hide ->
                         handleSettingsChange(settings.copy(hideReadOnHome = hide))
                     },
-                    textOnly = settings.textOnlyMode,
-                    onTextOnlyChange = { textOnly ->
-                        handleSettingsChange(
-                            settings.copy(textOnlyMode = textOnly)
-                        )
-                    },
                     onOpenSourceHealth = { tab = AppTab.CONFIGURACOES }
                 )
 
@@ -969,8 +963,7 @@ private fun NoticiasHojeApp(
                     onMarkUnread = ::markUnread,
                     onOpen = ::open,
                     downloadedLinks = downloadedLinks,
-                    keywords = keywords,
-                    textOnly = settings.textOnlyMode
+                    keywords = keywords
                 )
 
                 tab == AppTab.LIDAS -> SavedListScreen(
@@ -983,8 +976,7 @@ private fun NoticiasHojeApp(
                     onMarkUnread = ::markUnread,
                     onOpen = ::open,
                     downloadedLinks = downloadedLinks,
-                    keywords = keywords,
-                    textOnly = settings.textOnlyMode
+                    keywords = keywords
                 )
 
                 else -> SettingsScreen(
@@ -1263,8 +1255,6 @@ private fun HomeScreen(
     initialVisibleCount: Int = 60,
     hideRead: Boolean = false,
     onHideReadChange: (Boolean) -> Unit = {},
-    textOnly: Boolean = false,
-    onTextOnlyChange: (Boolean) -> Unit = {},
     onOpenSourceHealth: () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -1451,13 +1441,6 @@ private fun HomeScreen(
                     label = { Text("Ocultar lidas") }
                 )
             }
-            item(key = "filtro-so-texto") {
-                FilterChip(
-                    selected = textOnly,
-                    onClick = { onTextOnlyChange(!textOnly) },
-                    label = { Text("Só texto") }
-                )
-            }
             items(SearchPeriod.entries, key = { "periodo-${it.name}" }) { period ->
                 FilterChip(
                     selected = searchPeriod == period,
@@ -1633,8 +1616,7 @@ private fun HomeScreen(
                             onToggleSavedOther = onToggleSaved,
                             followedKeyword =
                                 currentDerived.followedKeywordByPrimary[item.link],
-                            isDownloaded = item.link in downloadedLinks,
-                            showImage = !textOnly
+                            isDownloaded = item.link in downloadedLinks
                         )
                     }
                     if (shownGroups.size < groups.size) {
@@ -1762,7 +1744,7 @@ private fun buildImageLoader(context: android.content.Context): ImageLoader {
             val request = chain.request().newBuilder()
                 .header(
                     "User-Agent",
-                    "NoticiasHoje/0.6.4 (prototipo Android; leitor nativo com atribuicao da fonte)"
+                    "NoticiasHoje/0.6.5 (prototipo Android; leitor nativo com atribuicao da fonte)"
                 )
                 .header(
                     "Accept",
@@ -1990,8 +1972,7 @@ private fun SavedListScreen(
     onMarkUnread: (NewsItem) -> Unit,
     onOpen: (NewsItem) -> Unit,
     downloadedLinks: Set<String> = emptySet(),
-    keywords: List<String> = emptyList(),
-    textOnly: Boolean = false
+    keywords: List<String> = emptyList()
 ) {
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2055,8 +2036,7 @@ private fun SavedListScreen(
                 onMarkUnread = { onMarkUnread(item) },
                 onOpen = { onOpen(item) },
                 followedKeyword = followedByLink[item.link],
-                isDownloaded = item.link in downloadedLinks,
-                showImage = !textOnly
+                isDownloaded = item.link in downloadedLinks
             )
         }
     }
@@ -2079,8 +2059,7 @@ private fun NewsCard(
     onOpenOther: (NewsItem) -> Unit = {},
     onToggleSavedOther: (NewsItem) -> Unit = {},
     followedKeyword: String? = null,
-    isDownloaded: Boolean = false,
-    showImage: Boolean = true
+    isDownloaded: Boolean = false
 ) {
     var groupExpanded by remember(item.link) { mutableStateOf(false) }
     // Notícia lida fica em cinza: textos esmaecidos e imagem dessaturada.
@@ -2105,9 +2084,7 @@ private fun NewsCard(
         }
     ) {
         Column {
-            // Modo só texto: nem compõe a imagem, então nada é baixado
-            // e o card não fica com espaço vazio.
-            if (showImage && !item.imageUrl.isNullOrBlank()) {
+            if (!item.imageUrl.isNullOrBlank()) {
                 NewsImage(
                     url = item.imageUrl,
                     referer = item.link,
@@ -2584,30 +2561,6 @@ private fun SettingsScreen(
                 }
             )
         }
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    "Modo só texto",
-                    style = MaterialTheme.typography.bodyLarge
-                )
-                Text(
-                    text = "Não baixa nem mostra imagens nos cards e no " +
-                        "leitor. Economiza dados e deixa o app mais leve.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-            Switch(
-                checked = settings.textOnlyMode,
-                onCheckedChange = { textOnly ->
-                    onSettingsChange(settings.copy(textOnlyMode = textOnly))
-                }
-            )
-        }
-
         HorizontalDivider()
         SourceHealthSection(
             sourceNames = sourceNames,
@@ -2932,7 +2885,9 @@ private fun ReaderScreen(
         state = ReaderState.Loading
         state = try {
             val content = articleRepository.load(item, forceRefresh = retryKey > 0)
-            onContentLoaded(content)
+            // Guardar offline é acessório: falha ali não transforma
+            // matéria carregada em tela de erro.
+            runCatching { onContentLoaded(content) }
             ReaderState.Success(content)
         } catch (e: CancellationException) {
             throw e
@@ -3085,15 +3040,6 @@ private fun ArticleReader(
     var translateError by remember(item.link) { mutableStateOf<String?>(null) }
 
     val displayed = if (showingTranslated) translated ?: content else content
-    // Modo só texto: blocos de imagem (e legendas) nem entram na lista,
-    // então nada é baixado e não sobra espaço vazio entre parágrafos.
-    val displayedBlocks = remember(displayed, settings.textOnlyMode) {
-        if (settings.textOnlyMode) {
-            displayed.blocks.filterNot { it is ArticleBlock.Image }
-        } else {
-            displayed.blocks
-        }
-    }
     // Resumo/tempo/idioma varrem o texto inteiro: background, não a
     // composição. Enquanto calcula, o cabeçalho já aparece.
     var english by remember(item.link) { mutableStateOf(false) }
@@ -3102,17 +3048,25 @@ private fun ArticleReader(
     }
     var readingMinutes by remember(item.link) { mutableStateOf(1) }
     LaunchedEffect(item.link, content) {
-        english = withContext(Dispatchers.Default) {
-            looksEnglish(item, content)
-        }
+        english = runCatching {
+            withContext(Dispatchers.Default) {
+                looksEnglish(item, content)
+            }
+        }.getOrDefault(false)
     }
     LaunchedEffect(displayed) {
-        val computed = withContext(Dispatchers.Default) {
-            ArticleSummaryGenerator.generate(displayed) to
-                ArticleSummaryGenerator.readingMinutes(displayed)
+        // Resumo/tempo são acessórios do cabeçalho: se falharem, a
+        // matéria continua aberta sem eles.
+        val computed = runCatching {
+            withContext(Dispatchers.Default) {
+                ArticleSummaryGenerator.generate(displayed) to
+                    ArticleSummaryGenerator.readingMinutes(displayed)
+            }
+        }.getOrNull()
+        if (computed != null) {
+            summaryBullets = computed.first
+            readingMinutes = computed.second
         }
-        summaryBullets = computed.first
-        readingMinutes = computed.second
     }
 
     fun translate() {
@@ -3160,7 +3114,7 @@ private fun ArticleReader(
     // Restaura onde parou, pela fração lida (vale mesmo se o tamanho da
     // fonte tiver mudado desde a última leitura).
     var positionRestored by remember(item.link) { mutableStateOf(false) }
-    LaunchedEffect(item.link, initialFraction, displayedBlocks.size) {
+    LaunchedEffect(item.link, initialFraction, displayed.blocks.size) {
         if (!positionRestored) {
             val totalItems = snapshotFlow {
                 listState.layoutInfo.totalItemsCount
@@ -3360,7 +3314,7 @@ private fun ArticleReader(
             }
           }
 
-            if (!settings.textOnlyMode && !displayed.imageUrl.isNullOrBlank()) {
+            if (!displayed.imageUrl.isNullOrBlank()) {
               item(key = "imagem-principal", contentType = "imagem") {
                 Column {
                     NewsImage(
@@ -3382,7 +3336,7 @@ private fun ArticleReader(
             }
 
             itemsIndexed(
-                displayedBlocks,
+                displayed.blocks,
                 key = { index, block ->
                     "bloco-$index-${block::class.simpleName}"
                 },

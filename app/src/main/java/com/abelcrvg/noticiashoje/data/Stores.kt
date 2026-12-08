@@ -41,9 +41,7 @@ data class AppSettings(
     /** Notifica notícia nova que casa com palavra seguida. */
     val keywordAlertsEnabled: Boolean = false,
     /** Velocidade da leitura em voz alta (0,75x a 1,5x). */
-    val speechRate: Float = 1.0f,
-    /** Não baixa nem mostra imagens, para economizar dados. */
-    val textOnlyMode: Boolean = false
+    val speechRate: Float = 1.0f
 )
 
 class SettingsStore(context: Context) {
@@ -64,8 +62,7 @@ class SettingsStore(context: Context) {
         hideReadOnHome = prefs.getBoolean(KEY_HIDE_READ, false),
         keywordAlertsEnabled = prefs.getBoolean(KEY_KEYWORD_ALERTS, false),
         speechRate = prefs.getFloat(KEY_SPEECH_RATE, 1.0f)
-            .coerceIn(MIN_SPEECH_RATE, MAX_SPEECH_RATE),
-        textOnlyMode = prefs.getBoolean(KEY_TEXT_ONLY, false)
+            .coerceIn(MIN_SPEECH_RATE, MAX_SPEECH_RATE)
     )
 
     fun save(settings: AppSettings) {
@@ -80,7 +77,6 @@ class SettingsStore(context: Context) {
                 KEY_SPEECH_RATE,
                 settings.speechRate.coerceIn(MIN_SPEECH_RATE, MAX_SPEECH_RATE)
             )
-            .putBoolean(KEY_TEXT_ONLY, settings.textOnlyMode)
             .apply()
     }
 
@@ -96,7 +92,6 @@ class SettingsStore(context: Context) {
         private const val KEY_HIDE_READ = "ocultar_lidas_inicio"
         private const val KEY_KEYWORD_ALERTS = "alertas_palavras_seguidas"
         private const val KEY_SPEECH_RATE = "velocidade_voz"
-        private const val KEY_TEXT_ONLY = "modo_so_texto"
     }
 }
 

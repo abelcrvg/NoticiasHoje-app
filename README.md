@@ -277,12 +277,6 @@ Observações sobre as fontes novas:
   blocos/frases curtos. Sair do leitor, trocar de notícia ou trocar o
   texto exibido para a fala. Sem voz pt-BR instalada, mostra aviso
   claro. Sem permissão nova nem nuvem.
-- **Modo só texto**: interruptor persistente em Configurações e chip
-  rápido "Só texto" no Início. Ligado, não baixa nem mostra imagens
-  nos cards, no briefing e no leitor (principal e internas, com as
-  legendas), sem buracos no layout, para economizar dados e deixar o
-  app mais leve. Alternar não apaga o cache de imagens nem refaz a
-  varredura.
 - **Saúde das fontes**: seção em Configurações (o aviso de falha no
   Início também leva para lá) com resumo "X de Y fontes ok" e, por
   fonte ativa — inclusive personalizadas —, cor/nome, estado da última
@@ -358,9 +352,14 @@ Observações sobre as fontes novas:
   indexada por classe/id/tag com teto de regras, para página com CSS
   gigante não segurar a abertura da matéria; link de redirecionamento
   do Google News é resolvido para a URL do portal antes da extração, e
-  a BBC junta os blocos `data-component` em ordem. Se o corpo completo
-  não extrair mas houver prévia pública, o leitor mostra título/resumo
-  com aviso e "Ver original", em vez de erro seco.
+  a BBC junta os blocos `data-component` em ordem. O download segue
+  redirects manualmente (inclusive entre http/https), descomprime
+  gzip/deflate, respeita o charset do cabeçalho ou do HTML e normaliza
+  URL com acento/caractere especial. Cada camada de extração (JSON-LD,
+  HTML, cores CSS, formatação) é isolada: se uma falhar, as outras e a
+  leitura simples dos parágrafos públicos ainda abrem a matéria. Se o
+  corpo completo não extrair mas houver prévia pública, o leitor mostra
+  título/resumo com aviso e "Ver original", em vez de erro seco.
 
 ## Limites e cuidados
 

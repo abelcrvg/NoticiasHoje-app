@@ -50,6 +50,7 @@ class ArticleRepository(
     private data class Cached(val content: ArticleContent, val fetchedAtMillis: Long)
 
     private val cache = mutableMapOf<String, Cached>()
+    private val cacheLock = Any()
 
     /**
      * Imagens internas já vistas e a matéria dona de cada uma. A mesma
@@ -62,18 +63,32 @@ class ArticleRepository(
     suspend fun load(item: NewsItem, forceRefresh: Boolean = false): ArticleContent {
         val now = System.currentTimeMillis()
         if (!forceRefresh) {
-            cache[item.link]?.let { cached ->
-                if (now - cached.fetchedAtMillis < CACHE_TTL_MILLIS) return cached.content
+            // Leitor e download offline podem pedir ao mesmo tempo; o
+            // mapa comum sem trava podia lançar erro genérico e derrubar
+            // a abertura. A busca em si roda fora da trava.
+            synchronized(cacheLock) {
+                cache[item.link]?.let { cached ->
+                    if (now - cached.fetchedAtMillis < CACHE_TTL_MILLIS) {
+                        return cached.content
+                    }
+                }
             }
         }
-        val content = filterRepeatedInternalImages(item, extractor.fetch(item))
-        cache[item.link] = Cached(content, System.currentTimeMillis())
-        // Cache em memória limitado: guardar toda matéria aberta na sessão
-        // segurava texto/imagens e piorava o travamento com o uso.
-        while (cache.size > MAX_CACHED_ARTICLES) {
-            cache.remove(cache.keys.first())
+        val fetched = extractor.fetch(item)
+        return synchronized(cacheLock) {
+            // Filtro de foto repetida é acessório: se falhar, entrega a
+            // matéria como extraída em vez de erro genérico no leitor.
+            val content = runCatching {
+                filterRepeatedInternalImages(item, fetched)
+            }.getOrDefault(fetched)
+            cache[item.link] = Cached(content, System.currentTimeMillis())
+            // Cache em memória limitado: guardar toda matéria aberta na
+            // sessão segurava texto/imagens e piorava o travamento.
+            while (cache.size > MAX_CACHED_ARTICLES) {
+                cache.remove(cache.keys.first())
+            }
+            content
         }
-        return content
     }
 
     private fun filterRepeatedInternalImages(
@@ -115,7 +130,7 @@ class ArticleExtractor {
 
     suspend fun fetch(item: NewsItem): ArticleContent = withContext(Dispatchers.IO) {
         val downloaded = try {
-            fetchHtmlWithRetry(item.link)
+            fetchHtmlWithRetry(item.link, originReferer(item.link))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -135,7 +150,7 @@ class ArticleExtractor {
             canonicalUrl(canonical) != canonicalUrl(downloaded.finalUrl)
         ) {
             try {
-                fetchHtmlWithRetry(canonical)
+                fetchHtmlWithRetry(canonical, originReferer(canonical))
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -149,7 +164,112 @@ class ArticleExtractor {
         } else {
             item
         }
-        extract(effectiveItem, resolved.body)
+        extractSafely(effectiveItem, resolved.body)
+    }
+
+    /**
+     * Extração completa com rede de segurança: se qualquer camada
+     * (JSON-LD, cores CSS, transferência de formatação, contêiner)
+     * lançar exceção inesperada, cai para a leitura simples dos
+     * parágrafos públicos da página em vez de mostrar erro seco para
+     * matéria que baixou. Só vira erro quando nem a leitura simples
+     * encontra texto público aproveitável.
+     */
+    private fun extractSafely(item: NewsItem, html: String): ArticleContent {
+        return try {
+            extract(item, html)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ArticleExtractionException) {
+            extractSimple(item, html) ?: throw e
+        } catch (_: Exception) {
+            extractSimple(item, html) ?: throw ArticleExtractionException(
+                "Não consegui extrair o texto desta matéria de " +
+                    "${item.sourceName}. Tente de novo ou abra o original."
+            )
+        }
+    }
+
+    /**
+     * Leitura simples e conservadora: título/resumo estruturados e os
+     * parágrafos visíveis da página, em ordem, sem módulos de
+     * relacionadas e sem inventar texto. Serve de reserva quando a
+     * extração rica falha; prévia curta ganha aviso e "Ver original".
+     */
+    private fun extractSimple(item: NewsItem, html: String): ArticleContent? {
+        return runCatching {
+            val doc = Jsoup.parse(html, item.link)
+            val meta = runCatching { extractMeta(doc, item) }.getOrNull()
+            val title = cleanTitle(
+                firstNotBlank(meta?.title, item.title),
+                item.sourceName
+            ).ifBlank { item.title }
+            val summary = listOfNotNull(meta?.description, item.summary)
+                .map { normalizeText(it) }
+                .firstOrNull {
+                    it.length >= 10 && !it.equals(title, ignoreCase = true)
+                }
+            val seen = mutableSetOf<String>()
+            val paragraphs = doc.select("article p, main p, p")
+                .filter { element ->
+                    !isInRelatedModule(element) &&
+                        element.parents().none {
+                            it.tagName() in setOf("blockquote", "li", "nav", "header", "footer", "aside")
+                        }
+                }
+                .map { normalizeText(it.text()) }
+                .filter { text ->
+                    text.length >= MIN_PARAGRAPH_CHARS &&
+                        !isBoilerplate(text) &&
+                        seen.add(text.lowercase().take(160))
+                }
+                .take(200)
+            val blocks = when {
+                paragraphs.isNotEmpty() ->
+                    paragraphs.map { ArticleBlock.Paragraph(it) }
+                summary != null -> listOf(ArticleBlock.Paragraph(summary))
+                else -> emptyList()
+            }
+            if (blocks.isEmpty() && summary == null) return@runCatching null
+            val imageUrl = listOf(meta?.imageUrl, item.imageUrl)
+                .firstNotNullOfOrNull { normalizeImageUrl(it, item.link) }
+                ?.takeIf { isUsableImageUrl(it) && !isPromotionalImageUrl(it) }
+            val bodyChars = totalChars(blocks)
+            ArticleContent(
+                title = title,
+                subtitle = summary?.takeUnless { candidate ->
+                    blocks.filterIsInstance<ArticleBlock.Paragraph>()
+                        .any { it.text.equals(candidate, ignoreCase = true) }
+                },
+                sourceName = item.sourceName,
+                author = meta?.author
+                    ?.let { normalizeText(it).removePrefix("Por ").removePrefix("por ") }
+                    ?.takeIf { it.isNotBlank() },
+                publishedAtMillis = meta?.publishedAtMillis
+                    ?: item.publishedAtMillis.takeIf { item.publishedAtVerified },
+                publishedAtVerified = meta?.publishedAtMillis != null ||
+                    (item.publishedAtVerified && item.publishedAtMillis != null),
+                imageUrl = imageUrl,
+                imageCaption = null,
+                blocks = blocks,
+                originalUrl = item.link,
+                note = if (bodyChars < MIN_BODY_CHARS) {
+                    "Não consegui extrair o texto completo desta matéria. " +
+                        "Mostrando a prévia pública; use “Ver original” " +
+                        "para ler no site ou tente de novo mais tarde."
+                } else {
+                    null
+                }
+            )
+        }.getOrNull()
+    }
+
+    /** Origem da matéria como Referer, como ao navegar do portal. */
+    private fun originReferer(url: String): String? {
+        val uri = runCatching { URI(normalizeFetchUrl(url) ?: url) }.getOrNull()
+            ?: return null
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        return "https://$host/"
     }
 
     /** Canônico declarado numa página intermediária de redirecionamento. */
@@ -160,7 +280,9 @@ class ArticleExtractor {
         if (host != "news.google.com" && !host.endsWith(".news.google.com")) {
             return null
         }
-        val doc = Jsoup.parse(downloaded.body, downloaded.finalUrl)
+        val doc = runCatching {
+            Jsoup.parse(downloaded.body, downloaded.finalUrl)
+        }.getOrNull() ?: return null
         val candidates = listOf(
             doc.selectFirst("link[rel=canonical]")?.attr("href"),
             doc.selectFirst("meta[property=og:url]")?.attr("content"),
@@ -181,35 +303,77 @@ class ArticleExtractor {
         }
     }
 
-    /** Uma nova tentativa curta só para falha transitória de conexão/DNS/timeout. */
-    private suspend fun fetchHtmlWithRetry(url: String): HttpGetResult {
+    /**
+     * Uma nova tentativa curta para falha transitória ou bloqueio
+     * temporário (403/406/429/5xx), alternando o Referer. Continua
+     * sendo uma busca pública comum, com User-Agent honesto: se o
+     * portal mantiver o bloqueio, o erro classificado é mostrado.
+     */
+    private suspend fun fetchHtmlWithRetry(
+        url: String,
+        referer: String?
+    ): HttpGetResult {
+        val accept = "text/html,application/xhtml+xml," +
+            "application/xml;q=0.9,*/*;q=0.8"
         return try {
             httpGetWithFinalUrl(
-                url, "text/html,application/xhtml+xml",
-                maxBytes = MAX_ARTICLE_BYTES
+                url, accept,
+                maxBytes = MAX_ARTICLE_BYTES,
+                connectTimeoutMillis = 10_000,
+                readTimeoutMillis = 20_000,
+                referer = referer
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!e.toSourceFailure().retryable) throw e
+            val failure = e.toSourceFailure()
+            val worthRetrying = failure.retryable ||
+                failure.httpCode?.let { it in setOf(401, 403, 406, 429) } == true
+            if (!worthRetrying) throw e
             delay(1_100L)
             httpGetWithFinalUrl(
-                url, "text/html,application/xhtml+xml",
-                maxBytes = MAX_ARTICLE_BYTES
+                url, accept,
+                maxBytes = MAX_ARTICLE_BYTES,
+                connectTimeoutMillis = 10_000,
+                readTimeoutMillis = 20_000,
+                referer = if (referer == null) originReferer(url) else null
             )
         }
     }
 
     internal fun extract(item: NewsItem, html: String): ArticleContent {
         val doc = Jsoup.parse(html, item.link)
-        val jsonLd = extractJsonLd(doc, item)
-        val meta = extractMeta(doc, item)
-        val htmlBlocks = extractHtmlBlocks(doc, item.title, extractCssColors(doc))
-        val jsonLdBlocks = jsonLd?.let { splitBodyText(it.bodyText, item.link) }.orEmpty()
+        // Cada camada é isolada: JSON-LD quebrado, CSS gigante ou
+        // transferência de formatação com problema não podem derrubar
+        // a abertura inteira quando outra camada tem o texto.
+        val jsonLd = runCatching { extractJsonLd(doc, item) }.getOrNull()
+        val meta = runCatching { extractMeta(doc, item) }.getOrElse {
+            MetaArticle(null, null, null, null, null, null, null)
+        }
+        val cssColors = runCatching { extractCssColors(doc) }
+            .getOrDefault(CssColors.EMPTY)
+        val htmlBlocks = runCatching {
+            extractHtmlBlocks(doc, item.title, cssColors)
+        }.getOrDefault(emptyList())
+        val jsonLdBlocks = jsonLd?.let { article ->
+            runCatching { splitBodyText(article.bodyText, item.link) }
+                .getOrElse { plainParagraphBlocks(article.bodyText) }
+        }.orEmpty()
 
-        val blocks = cleanBlocks(chooseBlocks(jsonLdBlocks, htmlBlocks))
+        val chosenBlocks = runCatching {
+            chooseBlocks(jsonLdBlocks, htmlBlocks)
+        }.getOrElse {
+            if (totalChars(htmlBlocks) >= totalChars(jsonLdBlocks)) {
+                htmlBlocks
+            } else {
+                jsonLdBlocks
+            }
+        }
+        val blocks = runCatching { cleanBlocks(chosenBlocks) }
+            .getOrElse { chosenBlocks }
 
-        val restricted = isRestricted(doc, jsonLd)
+        val restricted = runCatching { isRestricted(doc, jsonLd) }
+            .getOrDefault(false)
         val bodyTooShort = totalChars(blocks) < MIN_BODY_CHARS
 
         val title = cleanTitle(
@@ -265,12 +429,15 @@ class ArticleExtractor {
         val publicSummary = listOfNotNull(
             jsonLd?.description, meta.description, item.summary
         ).map { normalizeText(it) }
-            .firstOrNull { it.length >= 20 && !it.equals(title, ignoreCase = true) }
+            .firstOrNull { it.length >= 10 && !it.equals(title, ignoreCase = true) }
         val finalBlocks = when {
             !bodyTooShort -> extractedBlocks
             extractedBlocks.any { it !is ArticleBlock.Image } -> extractedBlocks
             publicSummary != null ->
                 listOf(ArticleBlock.Paragraph(publicSummary))
+            // A página baixou e tem título/foto públicos: abre como
+            // prévia com aviso e "Ver original" em vez de erro seco.
+            title.isNotBlank() || imageUrl != null -> extractedBlocks
             else -> throw ArticleExtractionException(
                 if (restricted) {
                     "Esta matéria parece restrita a assinantes ou exige login em " +
@@ -488,6 +655,22 @@ class ArticleExtractor {
         return chooseBestImageUrl(candidates, baseUrl, targetWidth = 1200)
     }
 
+    /** Parágrafos puros de um corpo em texto, sem formatação. */
+    private fun plainParagraphBlocks(raw: String): List<ArticleBlock> {
+        if (raw.isBlank()) return emptyList()
+        val text = Parser.unescapeEntities(
+            stripHtmlPreservingBreaks(
+                raw.replace(Regex("(?i)</p>\\s*<p[^>]*>"), "\n\n")
+                    .replace(Regex("(?i)<br\\s*/?>\\s*<br\\s*/?>"), "\n\n")
+            ),
+            false
+        )
+        return text.split(Regex("\n\\s*\n"))
+            .map { normalizeText(it) }
+            .filter { it.length >= MIN_PARAGRAPH_CHARS && !isBoilerplate(it) }
+            .map { ArticleBlock.Paragraph(it) }
+    }
+
     /**
      * articleBody pode vir em texto puro ou com HTML. Com marcação, os
      * blocos são extraídos do fragmento preservando negrito, itálico,
@@ -692,7 +875,10 @@ class ArticleExtractor {
             val key = candidateText.length.toString() + ":" +
                 candidateText.take(120) + ":" + candidateText.takeLast(120)
             if (!seenCandidateKeys.add(key)) continue
-            val blocks = blocksFromContainer(candidate, articleTitle, cssColors)
+            // Um contêiner problemático não derruba os demais.
+            val blocks = runCatching {
+                blocksFromContainer(candidate, articleTitle, cssColors)
+            }.getOrDefault(emptyList())
             val score = blockScore(blocks)
             if (score > bestScore) {
                 bestScore = score
@@ -705,7 +891,9 @@ class ArticleExtractor {
         // quando o JSON-LD em texto puro vencia, os links do HTML se
         // perdiam. Os elementos de texto do perfil, em ordem, são uma
         // versão autoritativa do corpo quando têm tamanho comparável.
-        val profileBlocks = profileTextBlocks(doc, articleTitle, cssColors)
+        val profileBlocks = runCatching {
+            profileTextBlocks(doc, articleTitle, cssColors)
+        }.getOrDefault(emptyList())
         if (totalChars(profileBlocks) >= MIN_BODY_CHARS &&
             (bestBlocks.isEmpty() ||
                 totalChars(profileBlocks) >= totalChars(bestBlocks) * 0.55)
@@ -714,9 +902,28 @@ class ArticleExtractor {
         }
         if (totalChars(bestBlocks) >= MIN_BODY_CHARS) return bestBlocks
 
+        // Parágrafos visíveis da página inteira, fora de módulos de
+        // relacionadas: cobre portal cujo contêiner não casou com
+        // nenhum seletor conhecido.
+        val paragraphBlocks = runCatching {
+            blocksFromElements(
+                elements = doc.select("p").filter { !isInRelatedModule(it) },
+                baseUri = doc.baseUri(),
+                articleTitle = articleTitle,
+                cssColors = cssColors,
+                ancestorContainer = null
+            )
+        }.getOrDefault(emptyList())
+        if (totalChars(paragraphBlocks) > totalChars(bestBlocks)) {
+            bestBlocks = paragraphBlocks
+            if (totalChars(bestBlocks) >= MIN_BODY_CHARS) return bestBlocks
+        }
+
         // Último recurso: corpo inteiro da página, ainda removendo o ruído.
         val body = doc.body() ?: return bestBlocks
-        val bodyBlocks = blocksFromContainer(body, articleTitle, cssColors)
+        val bodyBlocks = runCatching {
+            blocksFromContainer(body, articleTitle, cssColors)
+        }.getOrDefault(emptyList())
         return if (totalChars(bodyBlocks) > totalChars(bestBlocks)) bodyBlocks else bestBlocks
     }
 
@@ -1400,7 +1607,8 @@ class ArticleExtractor {
             }
         }
 
-        cssColors.colorFor(element)?.let { color ->
+        // Cor por classe é enfeite: falha aqui nunca derruba o texto.
+        runCatching { cssColors.colorFor(element) }.getOrNull()?.let { color ->
             style = style.copy(colorArgb = color)
         }
         if (isColoredHighlightElement(element)) {

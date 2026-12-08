@@ -7,6 +7,8 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URL
@@ -17,6 +19,8 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.zip.GZIPInputStream
+import java.util.zip.InflaterInputStream
 
 /**
  * Adaptadores de fonte.
@@ -36,7 +40,7 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.6.4 (prototipo Android; leitor nativo com atribuicao da fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.6.5 (prototipo Android; leitor nativo com atribuicao da fonte)"
 
 /** Corpo baixado e URL final depois dos redirecionamentos HTTP. */
 internal data class HttpGetResult(val body: String, val finalUrl: String)
@@ -46,66 +50,225 @@ internal fun httpGet(
     accept: String,
     maxBytes: Int? = null,
     connectTimeoutMillis: Int = 10_000,
-    readTimeoutMillis: Int = 12_000
+    readTimeoutMillis: Int = 12_000,
+    referer: String? = null
 ): String = httpGetWithFinalUrl(
-    url, accept, maxBytes, connectTimeoutMillis, readTimeoutMillis
+    url, accept, maxBytes, connectTimeoutMillis, readTimeoutMillis, referer
 ).body
 
+/**
+ * GET com redirects seguidos manualmente.
+ *
+ * O HttpURLConnection só segue redirect dentro do mesmo protocolo e até
+ * cinco saltos: link http -> https (ou https -> http -> https, comum em
+ * encurtador/Google News/portal que trocou de domínio) parava num 3xx e
+ * o leitor mostrava erro para matéria pública. Aqui cada salto é uma
+ * nova conexão, com teto de saltos, Location relativo resolvido, http
+ * promovido para https (cleartext é bloqueado no app) e os cookies que
+ * o próprio portal manda na cadeia devolvidos no salto seguinte — sem
+ * guardar cookie depois da requisição. Não contorna login/paywall/
+ * captcha: resposta final de bloqueio continua virando erro classificado.
+ */
 internal fun httpGetWithFinalUrl(
     url: String,
     accept: String,
     maxBytes: Int? = null,
     connectTimeoutMillis: Int = 10_000,
-    readTimeoutMillis: Int = 12_000
+    readTimeoutMillis: Int = 12_000,
+    referer: String? = null
 ): HttpGetResult {
-    val connection = (URL(url).openConnection() as HttpURLConnection).apply {
-        connectTimeout = connectTimeoutMillis
-        readTimeout = readTimeoutMillis
-        instanceFollowRedirects = true
-        setRequestProperty("User-Agent", USER_AGENT)
-        setRequestProperty("Accept", accept)
-        setRequestProperty("Accept-Language", "pt-BR,pt;q=0.9")
-    }
-    try {
-        val code = connection.responseCode
-        if (code !in 200..299) {
-            throw HttpStatusException(code)
-        }
-        val charset = connection.contentType
-            ?.substringAfter("charset=", "")
-            ?.substringBefore(';')
-            ?.trim()
-            ?.trim('"', '\'')
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { runCatching { Charset.forName(it) }.getOrNull() }
-            ?: Charsets.UTF_8
-        val bytes = connection.inputStream.use { input ->
-            if (maxBytes == null) {
-                input.readBytes()
-            } else {
-                val output = ByteArrayOutputStream()
-                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                var remaining = maxBytes
-                while (remaining > 0) {
-                    val read = input.read(buffer, 0, minOf(buffer.size, remaining))
-                    if (read < 0) break
-                    output.write(buffer, 0, read)
-                    remaining -= read
-                }
-                output.toByteArray()
+    var currentUrl = normalizeFetchUrl(url)
+        ?: throw IOException("Endereço inválido")
+    val cookies = LinkedHashMap<String, String>()
+    var redirectCount = 0
+    while (true) {
+        val connection = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+            connectTimeout = connectTimeoutMillis
+            readTimeout = readTimeoutMillis
+            instanceFollowRedirects = false
+            setRequestProperty("User-Agent", USER_AGENT)
+            setRequestProperty("Accept", accept)
+            setRequestProperty("Accept-Language", "pt-BR,pt;q=0.9")
+            // Só anuncia o que sabemos descomprimir. Sem isto, parte dos
+            // CDNs devolve corpo comprimido que vira texto ilegível e a
+            // extração cai na tela de erro mesmo com a matéria pública.
+            setRequestProperty("Accept-Encoding", "gzip, deflate")
+            if (!referer.isNullOrBlank()) {
+                setRequestProperty("Referer", referer)
+            }
+            if (cookies.isNotEmpty()) {
+                setRequestProperty(
+                    "Cookie",
+                    cookies.entries.joinToString("; ") { "${it.key}=${it.value}" }
+                )
             }
         }
-        return HttpGetResult(
-            body = String(bytes, charset),
-            // Link de redirecionamento (ex.: Google News RSS) precisa
-            // virar a URL do portal para a extração usar a base certa.
-            finalUrl = connection.url?.toString()?.takeIf { it.startsWith("http") }
-                ?: url
-        )
-    } finally {
-        connection.disconnect()
+        try {
+            val code = connection.responseCode
+            // Cookies da cadeia (ex.: balanceador/CDN) valem só para os
+            // saltos desta requisição.
+            connection.headerFields.entries
+                .filter { it.key?.equals("Set-Cookie", ignoreCase = true) == true }
+                .flatMap { it.value.orEmpty() }
+                .forEach { header ->
+                    val pair = header.substringBefore(';').trim()
+                    val name = pair.substringBefore('=', "").trim()
+                    val value = pair.substringAfter('=', "").trim()
+                    if (name.isNotEmpty() && value.isNotEmpty()) {
+                        cookies[name] = value
+                    }
+                }
+            if (code in REDIRECT_CODES) {
+                val location = connection.getHeaderField("Location")
+                if (location.isNullOrBlank() || redirectCount >= MAX_REDIRECTS) {
+                    throw HttpStatusException(code)
+                }
+                redirectCount++
+                currentUrl = resolveRedirectUrl(currentUrl, location)
+                    ?: throw HttpStatusException(code)
+                continue
+            }
+            if (code !in 200..299) {
+                throw HttpStatusException(code)
+            }
+            val bytes = readResponseBytes(connection, maxBytes)
+            val charset = responseCharset(connection.contentType, bytes)
+            return HttpGetResult(
+                body = String(bytes, charset),
+                // Link de redirecionamento (ex.: Google News RSS) precisa
+                // virar a URL do portal para a extração usar a base certa.
+                finalUrl = currentUrl
+            )
+        } finally {
+            connection.disconnect()
+        }
     }
 }
+
+private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
+private const val MAX_REDIRECTS = 8
+
+/**
+ * Percent-encoda espaço, acento e caracteres ilegais em URL, preservando
+ * escapes %XX já existentes. Sem isto, slug com acento/caractere especial
+ * fazia URI(...) lançar exceção e a matéria nem era baixada.
+ */
+internal fun encodeIllegalUrlChars(value: String): String {
+    val output = StringBuilder(value.length)
+    for (char in value) {
+        val illegal = char.code <= 0x20 || char.code > 0x7E ||
+            char in setOf('"', '<', '>', '\\', '^', '`', '{', '|', '}')
+        if (!illegal) {
+            output.append(char)
+        } else {
+            for (byte in char.toString().toByteArray(Charsets.UTF_8)) {
+                output.append('%')
+                output.append(
+                    (byte.toInt() and 0xFF).toString(16).uppercase(Locale.ROOT)
+                        .padStart(2, '0')
+                )
+            }
+        }
+    }
+    return output.toString()
+}
+
+/** URL buscável: entidades/espaços limpos, // e www. completados, https. */
+internal fun normalizeFetchUrl(raw: String?): String? {
+    var value = raw?.trim().orEmpty()
+    if (value.isBlank()) return null
+    value = encodeIllegalUrlChars(
+        decodeEntities(value)
+            .replace("\\/", "/")
+            .trim()
+            .trim('"', '\'', '<', '>')
+    )
+    if (value.startsWith("//")) value = "https:$value"
+    if (value.startsWith("www.", ignoreCase = true)) value = "https://$value"
+    val uri = runCatching { URI(value) }.getOrNull() ?: return null
+    val scheme = uri.scheme?.lowercase(Locale.ROOT)
+    if (scheme != "http" && scheme != "https") return null
+    val host = uri.host?.lowercase(Locale.ROOT)?.trimEnd('.')
+        ?.takeIf { it.isNotBlank() } ?: return null
+    val port = uri.port.takeIf { it != -1 && it != 80 && it != 443 }
+    val authority = buildString {
+        uri.rawUserInfo?.takeIf { it.isNotBlank() }?.let { append(it).append('@') }
+        append(host)
+        if (port != null) append(':').append(port)
+    }
+    // http vira https: usesCleartextTraffic=false bloqueia http no
+    // Android, e os portais servem a mesma página em https.
+    return "https://$authority${uri.rawPath.orEmpty().ifBlank { "/" }}" +
+        (uri.rawQuery?.takeIf { it.isNotBlank() }?.let { "?$it" } ?: "")
+}
+
+private fun resolveRedirectUrl(currentUrl: String, location: String): String? {
+    val resolved = runCatching {
+        URI(currentUrl).resolve(
+            encodeIllegalUrlChars(decodeEntities(location.trim()))
+        )
+            .toString()
+    }.getOrNull() ?: return null
+    return normalizeFetchUrl(resolved)
+}
+
+/** Lê o corpo descomprimindo gzip/deflate, respeitando o teto de bytes. */
+private fun readResponseBytes(
+    connection: HttpURLConnection,
+    maxBytes: Int?
+): ByteArray {
+    val encoding = connection.contentEncoding?.lowercase(Locale.ROOT).orEmpty()
+    val rawInput = connection.inputStream
+    val input: InputStream = when {
+        "gzip" in encoding -> GZIPInputStream(rawInput)
+        "deflate" in encoding -> InflaterInputStream(rawInput)
+        else -> rawInput
+    }
+    return input.use { stream ->
+        if (maxBytes == null) {
+            stream.readBytes()
+        } else {
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var remaining = maxBytes
+            while (remaining > 0) {
+                val read = stream.read(buffer, 0, minOf(buffer.size, remaining))
+                if (read < 0) break
+                output.write(buffer, 0, read)
+                remaining -= read
+            }
+            output.toByteArray()
+        }
+    }
+}
+
+/**
+ * Charset do cabeçalho; sem ele, o declarado no começo do HTML
+ * (<meta charset>); sem nenhum, UTF-8. Portal antigo em ISO-8859-1 sem
+ * charset no cabeçalho virava texto quebrado e podia derrubar a
+ * extração/casamento de título.
+ */
+private fun responseCharset(contentType: String?, bytes: ByteArray): Charset {
+    val fromHeader = contentType
+        ?.substringAfter("charset=", "")
+        ?.substringBefore(';')
+        ?.trim()
+        ?.trim('"', '\'')
+        ?.takeIf { it.isNotEmpty() }
+    charsetOrNull(fromHeader)?.let { return it }
+    val head = String(
+        bytes.copyOf(minOf(bytes.size, 4096)),
+        Charsets.ISO_8859_1
+    )
+    val fromMeta = Regex(
+        """(?i)<meta[^>]+charset\s*=\s*["']?\s*([a-zA-Z0-9._-]+)"""
+    ).find(head)?.groupValues?.getOrNull(1)
+    return charsetOrNull(fromMeta) ?: Charsets.UTF_8
+}
+
+private fun charsetOrNull(name: String?): Charset? =
+    name?.takeIf { it.isNotBlank() }
+        ?.let { runCatching { Charset.forName(it) }.getOrNull() }
 
 /**
  * URL canônica para deduplicar a mesma matéria vinda da homepage, do RSS
@@ -114,7 +277,8 @@ internal fun httpGetWithFinalUrl(
  */
 internal fun canonicalUrl(raw: String): String {
     return runCatching {
-        val uri = URI(raw.trim())
+        val clean = encodeIllegalUrlChars(decodeEntities(raw.trim()))
+        val uri = URI(clean)
         val host = uri.host?.lowercase()?.removePrefix("www.")
             ?: return@runCatching raw.trim()
         val query = uri.rawQuery
@@ -130,7 +294,11 @@ internal fun canonicalUrl(raw: String): String {
             ?.takeIf { it.isNotEmpty() }
         val port = uri.port.takeIf { it != -1 && it != 80 && it != 443 }
         val authority = if (port == null) host else "$host:$port"
-        URI("https", authority, uri.path?.trimEnd('/'), query, null).toString()
+        // Caminho/query crus: remontar com URI(...) decodificava %2F e
+        // outros escapes do slug e o link guardado deixava de ser o da
+        // matéria (404/bloqueio ao abrir no leitor).
+        val path = uri.rawPath.orEmpty().trimEnd('/').ifBlank { "/" }
+        "https://$authority$path" + (query?.let { "?$it" } ?: "")
     }.getOrDefault(raw.trim())
 }
 

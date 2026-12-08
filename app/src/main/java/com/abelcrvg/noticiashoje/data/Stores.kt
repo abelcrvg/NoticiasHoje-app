@@ -578,6 +578,7 @@ private fun inlineSpansToJson(spans: List<InlineTextSpan>): JSONArray =
                     .apply {
                         span.colorArgb?.let { put("c", it) }
                         span.linkUrl?.takeIf { it.isNotBlank() }?.let { put("l", it) }
+                        if (span.link) put("lk", true)
                     }
             )
         }
@@ -601,7 +602,8 @@ private fun inlineSpansFromJson(array: JSONArray?, textLength: Int): List<Inline
                     underline = obj.optBoolean("u", false),
                     strikethrough = obj.optBoolean("st", false),
                     colorArgb = if (obj.has("c")) obj.optInt("c") else null,
-                    linkUrl = obj.optString("l").takeIf { it.isNotBlank() }
+                    linkUrl = obj.optString("l").takeIf { it.isNotBlank() },
+                    link = obj.optBoolean("lk", false)
                 ).takeIf { it.hasStyle }
             }
         }

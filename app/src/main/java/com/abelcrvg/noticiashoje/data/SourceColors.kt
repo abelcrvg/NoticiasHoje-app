@@ -42,5 +42,25 @@ fun sourceBrandColorArgb(sourceName: String): Int? {
  * herdada do corpo do texto não apaga a cor do portal. Fonte sem cor
  * conhecida retorna null e o leitor usa a cor primária do app.
  */
-fun sourceLinkColorArgb(sourceName: String): Int? =
-    sourceBrandColorArgb(sourceName)
+fun sourceLinkColorArgb(sourceName: String): Int? {
+    val name = normalizeForMatch(sourceName)
+    return when {
+        name == "g1" -> 0xFFC4170C.toInt()
+        name.startsWith("uol") -> 0xFFE85D00.toInt()
+        name.startsWith("cnn") -> 0xFFCC0000.toInt()
+        name.startsWith("agencia brasil") -> 0xFF006B7A.toInt()
+        name.startsWith("bbc") -> 0xFFBB1919.toInt()
+        // Verde do ge um pouco mais fechado que o do selo: no texto ele
+        // continua verde vivo, sem o ajuste de contraste precisar lavar
+        // ou escurecer demais para ficar legível no fundo claro.
+        name == "ge" || name.startsWith("ge ") ||
+            name.contains("globo esporte") -> 0xFF008A44.toInt()
+        name.startsWith("tecnoblog") -> 0xFF4B2FE0.toInt()
+        name.startsWith("canaltech") -> 0xFF0086B8.toInt()
+        name.startsWith("tecmundo") -> 0xFF0057D9.toInt()
+        name.startsWith("ign") -> 0xFFD9232E.toInt()
+        name.startsWith("gamevicio") -> 0xFFE65100.toInt()
+        name.startsWith("voxel") -> 0xFF8E24AA.toInt()
+        else -> null
+    }
+}

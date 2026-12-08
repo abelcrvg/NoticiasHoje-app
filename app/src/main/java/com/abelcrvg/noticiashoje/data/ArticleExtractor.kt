@@ -17,6 +17,8 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 import java.net.URI
+import java.text.Normalizer
+import java.util.Locale
 
 /**
  * Leitor nativo: baixa a página da matéria e extrai o conteúdo principal
@@ -143,7 +145,7 @@ class ArticleExtractor {
         val doc = Jsoup.parse(html, item.link)
         val jsonLd = extractJsonLd(doc, item)
         val meta = extractMeta(doc, item)
-        val htmlBlocks = extractHtmlBlocks(doc, item.title)
+        val htmlBlocks = extractHtmlBlocks(doc, item.title, extractCssColors(doc))
         val jsonLdBlocks = jsonLd?.let { splitBodyText(it.bodyText, item.link) }.orEmpty()
 
         val blocks = cleanBlocks(chooseBlocks(jsonLdBlocks, htmlBlocks))
@@ -421,6 +423,7 @@ class ArticleExtractor {
         if (HTML_TAG_REGEX.containsMatchIn(decoded)) {
             val fragment = Jsoup.parseBodyFragment(decoded, baseUri)
             val body = fragment.body()
+            val fragmentCss = extractCssColors(fragment)
             body?.select(JUNK_SELECTORS)?.remove()
             if (body != null) {
                 val blocks = mutableListOf<ArticleBlock>()
@@ -433,7 +436,7 @@ class ArticleExtractor {
                         isLeafTextBlock(element))
                 }
                 if (blockElements.isEmpty()) {
-                    val formatted = extractFormattedText(body, baseUri)
+                    val formatted = extractFormattedText(body, baseUri, cssColors = fragmentCss)
                     if (formatted.text.isNotBlank()) {
                         blocks += ArticleBlock.Paragraph(formatted.text, formatted.spans)
                     }
@@ -441,7 +444,7 @@ class ArticleExtractor {
                     for (element in blockElements) {
                         when (element.tagName()) {
                             "h2", "h3" -> {
-                                val formatted = extractFormattedText(element, baseUri)
+                                val formatted = extractFormattedText(element, baseUri, cssColors = fragmentCss)
                                 if (formatted.text.isNotBlank()) {
                                     blocks += ArticleBlock.Heading(
                                         formatted.text,
@@ -452,7 +455,7 @@ class ArticleExtractor {
                             }
                             "blockquote" -> {
                                 val formatted = trimFormattedQuotes(
-                                    extractFormattedText(element, baseUri)
+                                    extractFormattedText(element, baseUri, cssColors = fragmentCss)
                                 )
                                 if (formatted.text.isNotBlank()) {
                                     blocks += ArticleBlock.Quote(
@@ -463,7 +466,7 @@ class ArticleExtractor {
                             }
                             "ul", "ol" -> {
                                 val formattedItems = element.select("> li")
-                                    .map { extractFormattedText(it, baseUri) }
+                                    .map { extractFormattedText(it, baseUri, cssColors = fragmentCss) }
                                     .filter { it.text.isNotBlank() }
                                 if (formattedItems.isNotEmpty()) {
                                     blocks += ArticleBlock.ListBlock(
@@ -474,7 +477,7 @@ class ArticleExtractor {
                                 }
                             }
                             else -> {
-                                val formatted = extractFormattedText(element, baseUri)
+                                val formatted = extractFormattedText(element, baseUri, cssColors = fragmentCss)
                                 if (formatted.text.isNotBlank()) {
                                     blocks += ArticleBlock.Paragraph(
                                         formatted.text,
@@ -571,7 +574,11 @@ class ArticleExtractor {
 
     // ---- Camada 3: heurística de HTML ----------------------------------------
 
-    private fun extractHtmlBlocks(doc: Document, articleTitle: String): List<ArticleBlock> {
+    private fun extractHtmlBlocks(
+        doc: Document,
+        articleTitle: String,
+        cssColors: CssColors
+    ): List<ArticleBlock> {
         val candidates = LinkedHashSet<Element>()
         // Seletores conhecidos por portal (referência: newsrss), depois o genérico.
         candidates += doc.select(profileBodySelectors(doc.baseUri()))
@@ -592,18 +599,31 @@ class ArticleExtractor {
         var bestBlocks: List<ArticleBlock> = emptyList()
         var bestScore = 0
         for (candidate in candidates) {
-            val blocks = blocksFromContainer(candidate, articleTitle)
-            val score = totalChars(blocks) - linkTextLength(candidate)
+            val blocks = blocksFromContainer(candidate, articleTitle, cssColors)
+            val score = blockScore(blocks)
             if (score > bestScore) {
                 bestScore = score
                 bestBlocks = blocks
             }
         }
+        // No Globo (G1/ge), cada parágrafo costuma ser um elemento
+        // content-text separado. Avaliar só contêineres fazia um único
+        // parágrafo competir com article/main cheio de relacionados;
+        // quando o JSON-LD em texto puro vencia, os links do HTML se
+        // perdiam. Os elementos de texto do perfil, em ordem, são uma
+        // versão autoritativa do corpo quando têm tamanho comparável.
+        val profileBlocks = profileTextBlocks(doc, articleTitle, cssColors)
+        if (totalChars(profileBlocks) >= MIN_BODY_CHARS &&
+            (bestBlocks.isEmpty() ||
+                totalChars(profileBlocks) >= totalChars(bestBlocks) * 0.55)
+        ) {
+            return profileBlocks
+        }
         if (totalChars(bestBlocks) >= MIN_BODY_CHARS) return bestBlocks
 
         // Último recurso: corpo inteiro da página, ainda removendo o ruído.
         val body = doc.body() ?: return bestBlocks
-        val bodyBlocks = blocksFromContainer(body, articleTitle)
+        val bodyBlocks = blocksFromContainer(body, articleTitle, cssColors)
         return if (totalChars(bodyBlocks) > totalChars(bestBlocks)) bodyBlocks else bestBlocks
     }
 
@@ -622,15 +642,90 @@ class ArticleExtractor {
 
     private fun blocksFromContainer(
         container: Element,
-        articleTitle: String
+        articleTitle: String,
+        cssColors: CssColors
     ): List<ArticleBlock> {
         val clone = container.clone()
         clone.select(JUNK_SELECTORS).remove()
+        return blocksFromElements(
+            elements = clone.select(
+                "h2, h3, p, blockquote, ul, ol, figure, div, section"
+            ),
+            baseUri = container.baseUri(),
+            articleTitle = articleTitle,
+            cssColors = cssColors,
+            ancestorContainer = clone
+        )
+    }
+
+    /**
+     * Elementos de texto conhecidos do portal em ordem de documento.
+     * No Globo, content-text marca cada parágrafo; juntar todos evita
+     * depender de um contêiner pai que também traz relacionados.
+     */
+    private fun profileTextBlocks(
+        doc: Document,
+        articleTitle: String,
+        cssColors: CssColors
+    ): List<ArticleBlock> {
+        val host = runCatching {
+            URI(doc.baseUri()).host.orEmpty().lowercase()
+        }.getOrDefault("")
+        val selector = when {
+            host.endsWith("g1.globo.com") || host.endsWith("ge.globo.com") ->
+                "[class*=content-text]"
+            host.endsWith("uol.com.br") ->
+                "[class*=article-body] p, [class*=article-text] p"
+            else -> return emptyList()
+        }
+        val selected = doc.select(selector).filter { element ->
+            element.text().trim().length >= MIN_PARAGRAPH_CHARS &&
+                !isInRelatedModule(element)
+        }
+        if (selected.size < 2) return emptyList()
+        // Se pai e filho casam (div.content-text > p.content-text__container),
+        // fica só o mais interno com texto, sem duplicar o parágrafo.
+        val innermost = selected.filter { element ->
+            selected.none { other ->
+                other !== element && other.parents().contains(element)
+            }
+        }
+        return blocksFromElements(
+            elements = innermost,
+            baseUri = doc.baseUri(),
+            articleTitle = articleTitle,
+            cssColors = cssColors,
+            ancestorContainer = null
+        )
+    }
+
+    /** Pontua corpo extraído sem punir links editoriais do próprio texto. */
+    private fun blockScore(blocks: List<ArticleBlock>): Int {
+        val spanCount = blocks.sumOf { block ->
+            when (block) {
+                is ArticleBlock.Paragraph -> block.spans.size
+                is ArticleBlock.Heading -> block.spans.size
+                is ArticleBlock.Quote -> block.spans.size
+                is ArticleBlock.ListBlock -> block.itemSpans.sumOf { it.size }
+                is ArticleBlock.Image -> 0
+            }
+        }
+        return totalChars(blocks) + min(spanCount * 24, 480)
+    }
+
+    private fun blocksFromElements(
+        elements: List<Element>,
+        baseUri: String,
+        articleTitle: String,
+        cssColors: CssColors,
+        ancestorContainer: Element?
+    ): List<ArticleBlock> {
         val blocks = mutableListOf<ArticleBlock>()
         val seenImages = mutableSetOf<String>()
-        for (element in clone.select(
-            "h2, h3, p, blockquote, ul, ol, figure, div, section"
-        )) {
+        fun inheritedFor(element: Element): InlineStyle =
+            ancestorContainer?.let { ancestorStyle(element, it, cssColors) }
+                ?: InlineStyle()
+        for (element in elements) {
             if (element.tagName().lowercase() in setOf("div", "section") &&
                 !isLeafTextBlock(element)
             ) {
@@ -638,7 +733,7 @@ class ArticleExtractor {
             }
             when (element.tagName()) {
                 "h2", "h3" -> {
-                    val formatted = extractFormattedText(element, container.baseUri(), ancestorStyle(element, container))
+                    val formatted = extractFormattedText(element, baseUri, inheritedFor(element), cssColors)
                     val text = formatted.text
                     if (text.length in 4..140 && !isBoilerplate(text)) {
                         blocks += ArticleBlock.Heading(
@@ -650,7 +745,7 @@ class ArticleExtractor {
                 }
                 "blockquote" -> {
                     val formatted = trimFormattedQuotes(
-                        extractFormattedText(element, container.baseUri(), ancestorStyle(element, container))
+                        extractFormattedText(element, baseUri, inheritedFor(element), cssColors)
                     )
                     val text = formatted.text
                     if (text.length >= 20 && !isBoilerplate(text)) {
@@ -659,7 +754,7 @@ class ArticleExtractor {
                 }
                 "ul", "ol" -> {
                     val formattedItems = element.select("> li")
-                        .map { extractFormattedText(it, container.baseUri(), ancestorStyle(it, container)) }
+                        .map { extractFormattedText(it, baseUri, inheritedFor(it), cssColors) }
                         .filter { it.text.length >= 12 && !isBoilerplate(it.text) }
                     if (formattedItems.isNotEmpty()) {
                         blocks += ArticleBlock.ListBlock(
@@ -672,7 +767,7 @@ class ArticleExtractor {
                 "figure" -> {
                     if (isInRelatedModule(element)) continue
                     val img = element.selectFirst("img") ?: continue
-                    val url = imageUrlFromElement(img, container.baseUri()) ?: continue
+                    val url = imageUrlFromElement(img, baseUri) ?: continue
                     if (isPromotionalImageUrl(url)) continue
                     val caption = element.selectFirst("figcaption")?.text()
                         ?.let { normalizeText(it) }?.takeIf { it.isNotBlank() }
@@ -681,7 +776,7 @@ class ArticleExtractor {
                     // recomendadas, não foto desta matéria.
                     if (imageAltLooksLikeOtherHeadline(img.attr("alt"), articleTitle)) continue
                     if (imageAltLooksLikeOtherHeadline(caption, articleTitle)) continue
-                    if (figureLinksToOtherArticle(element, container.baseUri())) continue
+                    if (figureLinksToOtherArticle(element, baseUri)) continue
                     val imageKey = normalizedImageKey(url) ?: url
                     if (!seenImages.add(imageKey)) continue
                     blocks += ArticleBlock.Image(url, caption)
@@ -689,13 +784,13 @@ class ArticleExtractor {
                 else -> { // p
                     // Parágrafo dentro de citação/lista já entra pelo bloco pai.
                     if (element.parents().any { it.tagName() in setOf("blockquote", "li") }) continue
-                    val formatted = extractFormattedText(element, container.baseUri(), ancestorStyle(element, container))
+                    val formatted = extractFormattedText(element, baseUri, inheritedFor(element), cssColors)
                     val text = formatted.text
                     if (text.length < MIN_PARAGRAPH_CHARS) continue
                     if (isBoilerplate(text)) continue
                     // Parágrafo que é quase só links costuma ser menu/relacionados.
                     val linkChars = element.select("a").sumOf { it.text().length }
-                    if (linkChars > text.length * 0.6) continue
+                    if (linkChars > text.length * 0.88) continue
                     blocks += ArticleBlock.Paragraph(text, formatted.spans)
                 }
             }
@@ -739,7 +834,7 @@ class ArticleExtractor {
         val host = runCatching { URI(baseUri).host.orEmpty().lowercase() }.getOrDefault("")
         return when {
             host.endsWith("g1.globo.com") || host.endsWith("ge.globo.com") ->
-                "[class*=content-text], article, main"
+                ".mc-body, .mc-article-body, [class*=content-text], article, main"
             host.endsWith("uol.com.br") ->
                 "[class*=article-body], article, main"
             host.endsWith("bbc.com") ->
@@ -787,10 +882,177 @@ class ArticleExtractor {
         return null
     }
 
-    private fun linkTextLength(container: Element): Int =
-        container.select("a").sumOf { it.text().length }
-
     // ---- Formatação inline ----------------------------------------------------
+
+
+    /**
+     * Cores de classe definidas em <style> na própria página, de forma
+     * leve: regras simples com classe/id/tag e seletor descendente,
+     * incluindo var(--cor). Não baixa CSS externo nem tenta ser um
+     * motor CSS completo; serve para o destaque colorido que o portal
+     * define por classe em vez de style inline.
+     */
+    private class CssColors(private val rules: List<Rule>) {
+        data class Rule(
+            val compounds: List<String>,
+            val colorArgb: Int,
+            val specificity: Int,
+            val order: Int
+        )
+
+        fun colorFor(element: Element): Int? {
+            if (rules.isEmpty()) return null
+            return rules.asSequence()
+                .filter { rule -> matches(element, rule.compounds) }
+                .maxWithOrNull(
+                    compareBy<Rule> { it.specificity }.thenBy { it.order }
+                )?.colorArgb
+        }
+
+        private fun matches(element: Element, compounds: List<String>): Boolean {
+            if (compounds.isEmpty() ||
+                !matchesCompound(element, compounds.last())
+            ) {
+                return false
+            }
+            var ancestorIndex = 0
+            val ancestors = element.parents().asReversed()
+            for (compound in compounds.dropLast(1)) {
+                var found = false
+                while (ancestorIndex < ancestors.size) {
+                    val ancestor = ancestors[ancestorIndex++]
+                    if (matchesCompound(ancestor, compound)) {
+                        found = true
+                        break
+                    }
+                }
+                if (!found) return false
+            }
+            return true
+        }
+
+        private fun matchesCompound(element: Element, compound: String): Boolean {
+            val cleaned = compound
+                .replace(Regex("""\[[^\]]*]"""), "")
+                .replace(Regex(""":{1,2}[a-zA-Z-]+(\([^)]*\))?"""), "")
+                .trim()
+            if (cleaned.isEmpty() || cleaned == "*") return true
+            val tag = Regex("""^[a-zA-Z][a-zA-Z0-9-]*""").find(cleaned)?.value
+            if (tag != null &&
+                !element.tagName().equals(tag, ignoreCase = true)
+            ) {
+                return false
+            }
+            val ids = Regex("""#([a-zA-Z0-9_-]+)""").findAll(cleaned)
+                .map { it.groupValues[1] }.toList()
+            if (ids.any { it != element.id() }) return false
+            val classes = Regex("""\.([a-zA-Z0-9_-]+)""").findAll(cleaned)
+                .map { it.groupValues[1] }.toList()
+            return classes.all { it in element.classNames() }
+        }
+
+        companion object {
+            val EMPTY = CssColors(emptyList())
+        }
+    }
+
+    private fun extractCssColors(doc: Document): CssColors {
+        val css = doc.select("style").joinToString("\n") { it.data() }
+            .replace(Regex("""(?s)/\*.*?\*/"""), " ")
+        if (css.isBlank()) return CssColors.EMPTY
+
+        val variables = mutableMapOf<String, String>()
+        val ruleRegex = Regex("""([^{}]+)\{([^{}]*)}""")
+        val rawRules = ruleRegex.findAll(css).toList()
+        for (match in rawRules) {
+            for (declaration in match.groupValues[2].split(';')) {
+                val separator = declaration.indexOf(':')
+                if (separator <= 0) continue
+                val property = declaration.substring(0, separator).trim()
+                if (property.startsWith("--")) {
+                    variables[property] = declaration.substring(separator + 1)
+                        .trim().removeSuffix("!important").trim()
+                }
+            }
+        }
+
+        fun resolveVariables(value: String, depth: Int = 0): String {
+            if (depth > 4) return value
+            val varMatch = Regex(
+                """var\(\s*(--[a-zA-Z0-9_-]+)\s*(?:,([^)]*))?\)"""
+            ).find(value) ?: return value
+            val replacement = variables[varMatch.groupValues[1]]
+                ?: varMatch.groupValues[2].trim()
+            if (replacement.isBlank()) return value
+            return resolveVariables(
+                value.replaceRange(varMatch.range, replacement),
+                depth + 1
+            )
+        }
+
+        val rules = mutableListOf<CssColors.Rule>()
+        var order = 0
+        for (match in rawRules) {
+            val declarations = match.groupValues[2]
+            val colorValue = declarations.split(';').mapNotNull { declaration ->
+                val separator = declaration.indexOf(':')
+                if (separator <= 0) return@mapNotNull null
+                val property = declaration.substring(0, separator).trim().lowercase()
+                if (property != "color") return@mapNotNull null
+                declaration.substring(separator + 1).trim()
+                    .removeSuffix("!important").trim()
+            }.lastOrNull() ?: continue
+            val color = parseCssColor(resolveVariables(colorValue)) ?: continue
+            for (rawSelector in match.groupValues[1].split(',')) {
+                val selector = rawSelector.trim()
+                if (selector.isBlank() || selector.startsWith("@") ||
+                    ":hover" in selector || ":focus" in selector ||
+                    ":active" in selector || ":visited" in selector
+                ) {
+                    continue
+                }
+                val compounds = selector
+                    .replace(Regex("""\s*[>+~]\s*"""), " ")
+                    .split(Regex("""\s+"""))
+                    .filter { it.isNotBlank() }
+                if (compounds.isEmpty() || compounds.size > 5) continue
+                // Só regras ancoradas em classe/id: regra genérica de
+                // tag (a { color: ... }) já é coberta pela cor do portal
+                // e regra de p/body pintaria o texto inteiro.
+                if (compounds.none { '.' in it || '#' in it }) continue
+                val specificity = compounds.sumOf { compound ->
+                    Regex("""#[a-zA-Z0-9_-]+""").findAll(compound).count() * 100 +
+                        Regex("""\.[a-zA-Z0-9_-]+""").findAll(compound).count() * 10 +
+                        if (compound.first().isLetter()) 1 else 0
+                }
+                rules += CssColors.Rule(compounds, color, specificity, order++)
+            }
+        }
+        return if (rules.isEmpty()) CssColors.EMPTY else CssColors(rules)
+    }
+
+    private fun isInlineJunkElement(element: Element): Boolean {
+        val marker = listOf(
+            element.className(), element.id(),
+            element.attr("data-testid"), element.attr("data-component")
+        ).joinToString(" ").lowercase()
+        return RELATED_MODULE_MARKERS.any { it in marker } ||
+            listOf("share", "social", "newsletter", "publicidade", "advert")
+                .any { it in marker }
+    }
+
+    private fun isColoredHighlightElement(element: Element): Boolean {
+        val tag = element.tagName().lowercase()
+        if (tag !in setOf("a", "span", "strong", "b", "em", "i", "font")) {
+            return false
+        }
+        return element.classNames().any { className ->
+            val name = className.lowercase()
+            name == "link" || name.endsWith("--link") ||
+                name.endsWith("-link") || name.endsWith("_link") ||
+                name.contains("destaque") || name.contains("highlight")
+        }
+    }
 
     private data class InlineStyle(
         val bold: Boolean = false,
@@ -798,11 +1060,12 @@ class ArticleExtractor {
         val underline: Boolean = false,
         val strikethrough: Boolean = false,
         val colorArgb: Int? = null,
-        val linkUrl: String? = null
+        val linkUrl: String? = null,
+        val link: Boolean = false
     ) {
         val hasStyle: Boolean
             get() = bold || italic || underline || strikethrough ||
-                colorArgb != null || !linkUrl.isNullOrBlank()
+                colorArgb != null || link || !linkUrl.isNullOrBlank()
 
         fun toSpan(start: Int, end: Int): InlineTextSpan = InlineTextSpan(
             start = start,
@@ -812,7 +1075,8 @@ class ArticleExtractor {
             underline = underline,
             strikethrough = strikethrough,
             colorArgb = colorArgb,
-            linkUrl = linkUrl
+            linkUrl = linkUrl,
+            link = link
         )
     }
 
@@ -833,7 +1097,8 @@ class ArticleExtractor {
     private fun extractFormattedText(
         element: Element,
         baseUri: String,
-        inherited: InlineStyle = InlineStyle()
+        inherited: InlineStyle = InlineStyle(),
+        cssColors: CssColors = CssColors.EMPTY
     ): FormattedText {
         val segments = mutableListOf<TextSegment>()
 
@@ -853,11 +1118,12 @@ class ArticleExtractor {
                 is Element -> {
                     val tag = node.tagName().lowercase()
                     if (tag in INLINE_JUNK_TAGS) return
+                    if (node !== element && isInlineJunkElement(node)) return
                     if (tag == "br") {
                         append(" ", inherited)
                         return
                     }
-                    val style = styleForElement(node, inherited, baseUri)
+                    val style = styleForElement(node, inherited, baseUri, cssColors)
                     val blockLike = tag in BLOCK_LIKE_TAGS
                     if (blockLike) append(" ", style)
                     for (child in node.childNodes()) visit(child, style)
@@ -878,7 +1144,11 @@ class ArticleExtractor {
      * html/body/article/main nem link ancestral, para não pintar o texto
      * inteiro com a cor padrão do site nem transformar o bloco em link.
      */
-    private fun ancestorStyle(element: Element, container: Element): InlineStyle {
+    private fun ancestorStyle(
+        element: Element,
+        container: Element,
+        cssColors: CssColors
+    ): InlineStyle {
         val chain = mutableListOf<Element>()
         var current = element.parent()
         while (current != null) {
@@ -890,7 +1160,7 @@ class ArticleExtractor {
         for (ancestor in chain.asReversed()) {
             val tag = ancestor.tagName().lowercase()
             if (tag in setOf("html", "body", "article", "main", "a")) continue
-            style = styleForElement(ancestor, style, container.baseUri())
+            style = styleForElement(ancestor, style, container.baseUri(), cssColors)
         }
         return style
     }
@@ -898,7 +1168,8 @@ class ArticleExtractor {
     private fun styleForElement(
         element: Element,
         inherited: InlineStyle,
-        baseUri: String
+        baseUri: String,
+        cssColors: CssColors = CssColors.EMPTY
     ): InlineStyle {
         var style = inherited
         when (element.tagName().lowercase()) {
@@ -910,7 +1181,12 @@ class ArticleExtractor {
                 style = style.copy(colorArgb = color)
             }
             "a" -> {
-                val href = element.attr("href").trim()
+                val href = listOf("href", "data-href", "data-url", "data-link")
+                    .firstNotNullOfOrNull { attr ->
+                        element.attr(attr).trim().takeIf {
+                            it.isNotBlank() && it != "#"
+                        }
+                    }.orEmpty()
                 val resolved = resolveUrl(baseUri, href)
                     ?: element.absUrl("href").takeIf { it.startsWith("http") }
                 val scheme = resolved?.let {
@@ -918,13 +1194,31 @@ class ArticleExtractor {
                 }
                 // A cor herdada do parágrafo/contêiner é a cor neutra do
                 // corpo, não a cor do link. Limpa aqui para o leitor usar
-                // a cor de link do portal; style inline do próprio <a> ou
-                // de um descendente (span/font) ainda pode definir a cor.
+                // a cor de link do portal; classe CSS, style inline do
+                // próprio <a> ou descendente ainda pode definir a cor.
+                // Mesmo sem href abrível, continua sendo frase linkada
+                // no site: marca link para ganhar cor/sublinhado, sem
+                // inventar um destino de toque.
                 style = style.copy(
                     colorArgb = null,
-                    linkUrl = resolved?.takeIf { scheme == "http" || scheme == "https" }
+                    linkUrl = resolved?.takeIf { scheme == "http" || scheme == "https" },
+                    link = true
                 )
             }
+        }
+
+        cssColors.colorFor(element)?.let { color ->
+            style = style.copy(colorArgb = color)
+        }
+        if (isColoredHighlightElement(element)) {
+            // Evidência no HTML de destaque/link por classe (ex.:
+            // strong.destaque, span.content-text__container--link).
+            // Não pinta negrito comum: só classe explicitamente de
+            // link/destaque em elemento inline.
+            style = style.copy(link = true)
+        }
+        if (element.attr("role").equals("link", ignoreCase = true)) {
+            style = style.copy(link = true)
         }
 
         val inlineStyle = element.attr("style")
@@ -1079,7 +1373,31 @@ class ArticleExtractor {
             output.deleteCharAt(output.lastIndex)
             sourceIndexes.removeAt(sourceIndexes.lastIndex)
         }
-        if (output.toString() != normalized) return emptyList()
+        if (output.toString() != normalized) {
+            // Entidade decodificada ou pontuação ajustada na limpeza:
+            // relocaliza cada frase no texto final em vez de descartar
+            // todos os spans (era outro caminho de perder a cor do link).
+            val normalizedTokens = tokenizeForMatch(normalized)
+            var tokenCursor = 0
+            return spans.mapNotNull { span ->
+                if (span.start < 0 || span.end > original.length ||
+                    span.start >= span.end
+                ) {
+                    return@mapNotNull null
+                }
+                val phraseTokens = tokenizeForMatch(
+                    original.substring(span.start, span.end)
+                ).map { it.normalized }
+                val match = findTokenPhrase(
+                    normalizedTokens,
+                    phraseTokens,
+                    tokenCursor
+                ) ?: findTokenPhrase(normalizedTokens, phraseTokens, 0)
+                    ?: return@mapNotNull null
+                tokenCursor = match.third
+                valid(span.copy(start = match.first, end = match.second))
+            }
+        }
 
         return spans.mapNotNull { span ->
             val start = sourceIndexes.indexOfFirst { it >= span.start }
@@ -1187,10 +1505,12 @@ class ArticleExtractor {
     }
 
     /**
-     * Escolhe o corpo da matéria preferindo a versão formatada do HTML
-     * quando ela é comparável à do JSON-LD. Se o JSON-LD for bem mais
-     * completo, ele manda no texto e recebe a formatação dos blocos do
-     * HTML que casam com ele, sem duplicar parágrafos.
+     * Escolhe o corpo mais completo e transfere a formatação da outra
+     * versão por frase. Antes, JSON-LD em texto puro só recebia os
+     * spans se o parágrafo HTML casasse quase inteiro (score e tamanho
+     * >= 0,88/0,9); no Globo, parágrafos juntados/separados e
+     * pontuação diferente faziam o casamento falhar e a frase linkada
+     * perdia a cor do portal (verde do ge, vermelho do G1).
      */
     private fun chooseBlocks(
         jsonLdBlocks: List<ArticleBlock>,
@@ -1200,103 +1520,11 @@ class ArticleExtractor {
         if (htmlBlocks.isEmpty()) return jsonLdBlocks
         val jsonChars = totalChars(jsonLdBlocks)
         val htmlChars = totalChars(htmlBlocks)
-        if (jsonChars < htmlChars) return htmlBlocks
-        if (htmlChars >= jsonChars * 0.9 &&
-            (hasInlineFormatting(htmlBlocks) || !hasInlineFormatting(jsonLdBlocks))
-        ) {
-            return htmlBlocks
-        }
-
-        val usedHtmlIndexes = mutableSetOf<Int>()
-        fun findFormattedMatch(
-            text: String,
-            predicate: (ArticleBlock) -> Boolean
-        ): ArticleBlock? {
-            var bestIndex = -1
-            var bestScore = 0.0
-            for ((index, candidate) in htmlBlocks.withIndex()) {
-                if (index in usedHtmlIndexes || !predicate(candidate)) continue
-                val candidateText = blockText(candidate) ?: continue
-                val score = textMatchScore(text, candidateText)
-                if (score > bestScore) {
-                    bestScore = score
-                    bestIndex = index
-                }
-            }
-            if (bestIndex < 0 || bestScore < 0.88) return null
-            usedHtmlIndexes += bestIndex
-            return htmlBlocks[bestIndex]
-        }
-
-        val merged = jsonLdBlocks.map { block ->
-            when (block) {
-                is ArticleBlock.Paragraph -> {
-                    val match = findFormattedMatch(block.text) {
-                        it is ArticleBlock.Paragraph
-                    } as? ArticleBlock.Paragraph
-                    if (match != null && match.spans.isNotEmpty() &&
-                        lengthRatio(block.text, match.text) >= 0.9
-                    ) {
-                        match
-                    } else {
-                        block
-                    }
-                }
-                is ArticleBlock.Heading -> {
-                    val match = findFormattedMatch(block.text) {
-                        it is ArticleBlock.Heading
-                    } as? ArticleBlock.Heading
-                    if (match != null && match.spans.isNotEmpty() &&
-                        lengthRatio(block.text, match.text) >= 0.9
-                    ) {
-                        match.copy(level = block.level)
-                    } else {
-                        block
-                    }
-                }
-                is ArticleBlock.Quote -> {
-                    val match = findFormattedMatch(block.text) {
-                        it is ArticleBlock.Quote
-                    } as? ArticleBlock.Quote
-                    if (match != null && match.spans.isNotEmpty() &&
-                        lengthRatio(block.text, match.text) >= 0.9
-                    ) {
-                        match
-                    } else {
-                        block
-                    }
-                }
-                is ArticleBlock.ListBlock -> {
-                    val formattedItems = block.items.map { item ->
-                        var best: Pair<String, List<InlineTextSpan>>? = null
-                        var bestScore = 0.0
-                        for (candidate in htmlBlocks.filterIsInstance<ArticleBlock.ListBlock>()) {
-                            candidate.items.forEachIndexed { index, candidateItem ->
-                                val score = textMatchScore(item, candidateItem)
-                                if (score > bestScore) {
-                                    bestScore = score
-                                    best = candidateItem to
-                                        candidate.itemSpans.getOrNull(index).orEmpty()
-                                }
-                            }
-                        }
-                        val match = best
-                        if (match != null && bestScore >= 0.88 &&
-                            match.second.isNotEmpty() &&
-                            lengthRatio(item, match.first) >= 0.9
-                        ) {
-                            match
-                        } else {
-                            item to emptyList()
-                        }
-                    }
-                    block.copy(
-                        items = formattedItems.map { it.first },
-                        itemSpans = formattedItems.map { it.second }
-                    )
-                }
-                is ArticleBlock.Image -> block
-            }
+        val merged = when {
+            htmlChars > jsonChars -> transferFormatting(htmlBlocks, jsonLdBlocks)
+            htmlChars >= jsonChars * 0.9 && hasInlineFormatting(htmlBlocks) ->
+                transferFormatting(htmlBlocks, jsonLdBlocks)
+            else -> transferFormatting(jsonLdBlocks, htmlBlocks)
         }
         // Imagens internas só existem na versão HTML; entram no fim para
         // não perder a foto sem duplicar texto.
@@ -1309,6 +1537,244 @@ class ArticleExtractor {
         return merged + htmlImages
     }
 
+    private data class TextUnitRef(
+        val blockIndex: Int,
+        val itemIndex: Int?,
+        val text: String,
+        val spans: MutableList<InlineTextSpan>
+    )
+
+    private fun textUnits(blocks: List<ArticleBlock>): List<TextUnitRef> {
+        val units = mutableListOf<TextUnitRef>()
+        blocks.forEachIndexed { blockIndex, block ->
+            when (block) {
+                is ArticleBlock.Paragraph -> units += TextUnitRef(
+                    blockIndex, null, block.text, block.spans.toMutableList()
+                )
+                is ArticleBlock.Heading -> units += TextUnitRef(
+                    blockIndex, null, block.text, block.spans.toMutableList()
+                )
+                is ArticleBlock.Quote -> units += TextUnitRef(
+                    blockIndex, null, block.text, block.spans.toMutableList()
+                )
+                is ArticleBlock.ListBlock -> block.items.forEachIndexed { itemIndex, item ->
+                    units += TextUnitRef(
+                        blockIndex,
+                        itemIndex,
+                        item,
+                        block.itemSpans.getOrNull(itemIndex).orEmpty().toMutableList()
+                    )
+                }
+                is ArticleBlock.Image -> Unit
+            }
+        }
+        return units
+    }
+
+    /**
+     * Copia spans da versão secundária para a primária localizando a
+     * frase de cada span no texto primário, em ordem. Aceita parágrafo
+     * juntado/separado entre as versões e diferença de pontuação,
+     * acento e espaços; não duplica texto nem pinta trecho sem a frase.
+     */
+    private fun transferFormatting(
+        primary: List<ArticleBlock>,
+        secondary: List<ArticleBlock>
+    ): List<ArticleBlock> {
+        val primaryUnits = textUnits(primary)
+        val secondaryUnits = textUnits(secondary)
+        if (primaryUnits.isEmpty() ||
+            secondaryUnits.none { it.spans.isNotEmpty() }
+        ) {
+            return primary
+        }
+        val primaryTokens = primaryUnits.map { tokenizeForMatch(it.text) }
+        var unitCursor = 0
+        var tokenCursor = 0
+
+        for (secondaryUnit in secondaryUnits) {
+            for (span in secondaryUnit.spans.sortedBy { it.start }) {
+                if (!span.hasStyle ||
+                    span.start < 0 || span.end > secondaryUnit.text.length ||
+                    span.start >= span.end
+                ) {
+                    continue
+                }
+                val phrase = secondaryUnit.text.substring(span.start, span.end)
+                val phraseTokens = tokenizeForMatch(phrase).map { it.normalized }
+                if (phraseTokens.isEmpty()) continue
+
+                var placed = false
+                // Procura no bloco atual e nos próximos: a ordem editorial
+                // é a mesma nas duas versões, então não precisa varrer a
+                // matéria inteira nem arriscar casar frase repetida longe.
+                val lastUnit = min(primaryUnits.lastIndex, unitCursor + 3)
+                for (unitIndex in unitCursor..lastUnit) {
+                    val fromToken = if (unitIndex == unitCursor) tokenCursor else 0
+                    val match = findTokenPhrase(
+                        primaryTokens[unitIndex],
+                        phraseTokens,
+                        fromToken
+                    ) ?: continue
+                    val unit = primaryUnits[unitIndex]
+                    mergeTransferredSpan(
+                        unit.spans,
+                        span.copy(start = match.first, end = match.second)
+                    )
+                    unitCursor = unitIndex
+                    tokenCursor = match.third
+                    placed = true
+                    break
+                }
+                if (!placed) {
+                    // Span de bloco que só existe na versão secundária
+                    // (relacionada, legenda etc.): ignora sem avançar o
+                    // cursor, para não pular os spans seguintes válidos.
+                    continue
+                }
+            }
+        }
+
+        val spansByBlock = primaryUnits.groupBy { it.blockIndex }
+        return primary.mapIndexed { blockIndex, block ->
+            val units = spansByBlock[blockIndex].orEmpty()
+            when (block) {
+                is ArticleBlock.Paragraph -> block.copy(
+                    spans = units.firstOrNull()?.spans
+                        ?.sortedBy { it.start }.orEmpty()
+                )
+                is ArticleBlock.Heading -> block.copy(
+                    spans = units.firstOrNull()?.spans
+                        ?.sortedBy { it.start }.orEmpty()
+                )
+                is ArticleBlock.Quote -> block.copy(
+                    spans = units.firstOrNull()?.spans
+                        ?.sortedBy { it.start }.orEmpty()
+                )
+                is ArticleBlock.ListBlock -> block.copy(
+                    itemSpans = block.items.indices.map { itemIndex ->
+                        units.firstOrNull { it.itemIndex == itemIndex }
+                            ?.spans?.sortedBy { it.start }.orEmpty()
+                    }
+                )
+                is ArticleBlock.Image -> block
+            }
+        }
+    }
+
+    private fun mergeTransferredSpan(
+        spans: MutableList<InlineTextSpan>,
+        incoming: InlineTextSpan
+    ) {
+        val overlapIndex = spans.indexOfFirst { existing ->
+            existing.start < incoming.end && incoming.start < existing.end &&
+                (existing.start == incoming.start && existing.end == incoming.end ||
+                    overlapRatio(existing, incoming) >= 0.8)
+        }
+        if (overlapIndex < 0) {
+            spans += incoming
+            return
+        }
+        val existing = spans[overlapIndex]
+        spans[overlapIndex] = existing.copy(
+            start = min(existing.start, incoming.start),
+            end = max(existing.end, incoming.end),
+            bold = existing.bold || incoming.bold,
+            italic = existing.italic || incoming.italic,
+            underline = existing.underline || incoming.underline,
+            strikethrough = existing.strikethrough || incoming.strikethrough,
+            colorArgb = existing.colorArgb ?: incoming.colorArgb,
+            linkUrl = existing.linkUrl ?: incoming.linkUrl,
+            link = existing.link || incoming.link
+        )
+    }
+
+    private fun overlapRatio(first: InlineTextSpan, second: InlineTextSpan): Double {
+        val overlap = min(first.end, second.end) - max(first.start, second.start)
+        if (overlap <= 0) return 0.0
+        return overlap.toDouble() /
+            min(first.end - first.start, second.end - second.start).toDouble()
+    }
+
+    private data class MatchToken(
+        val normalized: String,
+        val start: Int,
+        val end: Int
+    )
+
+    private fun tokenizeForMatch(text: String): List<MatchToken> =
+        Regex("""[\p{L}\p{N}]+""").findAll(text).map { match ->
+            MatchToken(
+                normalized = Normalizer.normalize(
+                    match.value.lowercase(Locale.ROOT),
+                    Normalizer.Form.NFD
+                ).replace(Regex("""\p{M}+"""), ""),
+                start = match.range.first,
+                end = match.range.last + 1
+            )
+        }.filter { it.normalized.isNotBlank() }.toList()
+
+    /**
+     * Localiza a frase (tokens normalizados) a partir de [fromToken].
+     * Retorna início/fim em caracteres e o próximo token. Exato primeiro;
+     * com 4+ tokens aceita janela com pelo menos 85% dos tokens em
+     * ordem, para diferença de uma palavra/pontuação entre versões.
+     */
+    private fun findTokenPhrase(
+        tokens: List<MatchToken>,
+        phraseTokens: List<String>,
+        fromToken: Int
+    ): Triple<Int, Int, Int>? {
+        if (tokens.isEmpty() || phraseTokens.isEmpty()) return null
+        val startAt = fromToken.coerceIn(0, tokens.size)
+        for (index in startAt..tokens.size - phraseTokens.size) {
+            var matches = true
+            for (offset in phraseTokens.indices) {
+                if (tokens[index + offset].normalized != phraseTokens[offset]) {
+                    matches = false
+                    break
+                }
+            }
+            if (matches) {
+                return Triple(
+                    tokens[index].start,
+                    tokens[index + phraseTokens.lastIndex].end,
+                    index + phraseTokens.size
+                )
+            }
+        }
+        if (phraseTokens.size < 4) return null
+        val required = max(3, (phraseTokens.size * 0.85).toInt())
+        var best: Triple<Int, Int, Int>? = null
+        var bestMatched = 0
+        for (index in startAt until tokens.size) {
+            val windowEnd = min(tokens.size, index + phraseTokens.size + 2)
+            var phraseIndex = 0
+            var firstMatched = -1
+            var lastMatched = -1
+            for (tokenIndex in index until windowEnd) {
+                if (phraseIndex < phraseTokens.size &&
+                    tokens[tokenIndex].normalized == phraseTokens[phraseIndex]
+                ) {
+                    if (firstMatched < 0) firstMatched = tokenIndex
+                    lastMatched = tokenIndex
+                    phraseIndex++
+                }
+            }
+            if (phraseIndex >= required && phraseIndex > bestMatched &&
+                firstMatched >= 0
+            ) {
+                bestMatched = phraseIndex
+                best = Triple(
+                    tokens[firstMatched].start,
+                    tokens[lastMatched].end,
+                    lastMatched + 1
+                )
+                if (bestMatched == phraseTokens.size) break
+            }
+        }
+        return best
+    }
 
     private fun hasInlineFormatting(blocks: List<ArticleBlock>): Boolean =
         blocks.any { block ->
@@ -1320,36 +1786,6 @@ class ArticleExtractor {
                 is ArticleBlock.Image -> false
             }
         }
-
-    private fun blockText(block: ArticleBlock): String? = when (block) {
-        is ArticleBlock.Paragraph -> block.text
-        is ArticleBlock.Heading -> block.text
-        is ArticleBlock.Quote -> block.text
-        is ArticleBlock.ListBlock -> block.items.joinToString(" ")
-        is ArticleBlock.Image -> null
-    }
-
-    private fun lengthRatio(first: String, second: String): Double {
-        val longest = max(first.length, second.length)
-        if (longest == 0) return 1.0
-        return min(first.length, second.length).toDouble() / longest.toDouble()
-    }
-
-    /** Similaridade de palavras entre dois textos do mesmo bloco. */
-    private fun textMatchScore(first: String, second: String): Double {
-        fun tokens(text: String): Set<String> = text.lowercase()
-            .split(Regex("[^\\p{L}\\p{N}]+"))
-            .filter { it.isNotBlank() }
-            .toSet()
-        val firstTokens = tokens(first)
-        val secondTokens = tokens(second)
-        if (firstTokens.isEmpty() || secondTokens.isEmpty()) return 0.0
-        if (firstTokens == secondTokens) return 1.0
-        val intersection = firstTokens.intersect(secondTokens).size.toDouble()
-        val containment = intersection / min(firstTokens.size, secondTokens.size)
-        val jaccard = intersection / firstTokens.union(secondTokens).size
-        return max(containment * 0.92, jaccard)
-    }
 
     // ---- Limpeza e utilidades -------------------------------------------------
 
@@ -1447,7 +1883,19 @@ class ArticleExtractor {
 
     private fun resolveUrl(base: String, raw: String?): String? {
         if (raw.isNullOrBlank()) return null
-        val clean = Parser.unescapeEntities(raw.trim(), false)
+        var clean = Parser.unescapeEntities(raw.trim(), false)
+            .replace('\\', '/')
+            .replace(" ", "%20")
+        if (clean.startsWith("#") ||
+            clean.startsWith("javascript:", ignoreCase = true) ||
+            clean.startsWith("mailto:", ignoreCase = true) ||
+            clean.startsWith("tel:", ignoreCase = true)
+        ) {
+            return null
+        }
+        if (clean.startsWith("www.", ignoreCase = true)) {
+            clean = "https://$clean"
+        }
         return runCatching { URI(base).resolve(clean).toString() }.getOrNull()
             ?.takeIf { it.startsWith("http") }
     }

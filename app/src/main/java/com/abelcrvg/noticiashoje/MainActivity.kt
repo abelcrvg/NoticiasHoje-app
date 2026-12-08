@@ -1761,7 +1761,7 @@ private fun buildImageLoader(context: android.content.Context): ImageLoader {
             val request = chain.request().newBuilder()
                 .header(
                     "User-Agent",
-                    "NoticiasHoje/0.6.1 (prototipo Android; leitor nativo com atribuicao da fonte)"
+                    "NoticiasHoje/0.6.2 (prototipo Android; leitor nativo com atribuicao da fonte)"
                 )
                 .header(
                     "Accept",
@@ -3700,7 +3700,7 @@ private fun FormattedReaderText(
                 val end = (prefix.length + span.end).coerceIn(0, length)
                 if (start >= end || !span.hasStyle) continue
                 val decorations = buildList {
-                    if (span.underline || !span.linkUrl.isNullOrBlank()) {
+                    if (span.underline || span.link || !span.linkUrl.isNullOrBlank()) {
                         add(TextDecoration.Underline)
                     }
                     if (span.strikethrough) add(TextDecoration.LineThrough)
@@ -3714,13 +3714,13 @@ private fun FormattedReaderText(
                             // a cor de link do portal aparece para todas
                             // as fontes, não só onde o HTML é limpo.
                             span.colorArgb != null &&
-                                (span.linkUrl.isNullOrBlank() ||
+                                (!span.link && span.linkUrl.isNullOrBlank() ||
                                     !isNearNeutralColor(Color(span.colorArgb))) ->
                                 readableSiteColor(
                                     Color(span.colorArgb),
                                     background
                                 )
-                            !span.linkUrl.isNullOrBlank() -> linkColor
+                            span.link || !span.linkUrl.isNullOrBlank() -> linkColor
                             else -> Color.Unspecified
                         },
                         fontWeight = if (span.bold) boldWeight else null,

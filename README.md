@@ -235,7 +235,15 @@ Observações sobre as fontes novas:
   sem cor inline no HTML e mesmo quando o link herda a cor neutra do
   corpo do texto; cor saturada explícita do site manda, e o sublinhado/toque
   abrindo no navegador é mantido com contraste legível. A cor do site é ajustada só quando ficaria ilegível
-  no tema claro/escuro atual. No texto traduzido, a formatação inline é
+  no tema claro/escuro atual. Quando o corpo mais completo vem do
+  JSON-LD em texto puro, os trechos formatados do HTML são transferidos
+  por frase (mesmo com parágrafos juntados/separados ou pontuação
+  diferente entre as versões), e os parágrafos `content-text` do
+  Globo são juntados em ordem em vez de competir isolados com o
+  contêiner da página. Cor definida por classe em `<style>` da página
+  (incluindo `var(--cor)`) e destaque por classe de link também são
+  reconhecidos; link sem `href` abrível ganha cor/sublinhado do portal
+  sem inventar destino de toque. No texto traduzido, a formatação inline é
   omitida em vez de cair em trechos errados.
 - Menu inferior com abas **Início**, **Ler mais tarde**, **Lidas** e
   **Configurações**. Notícias lidas ficam em cinza na lista (imagem

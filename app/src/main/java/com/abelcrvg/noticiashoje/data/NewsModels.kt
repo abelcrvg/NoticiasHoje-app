@@ -160,11 +160,18 @@ data class InlineTextSpan(
     val underline: Boolean = false,
     val strikethrough: Boolean = false,
     val colorArgb: Int? = null,
-    val linkUrl: String? = null
+    val linkUrl: String? = null,
+    /**
+     * true quando o trecho era link/destaque clicável no site, mesmo se
+     * o href era relativo quebrado, fragmento ou outro esquema sem
+     * abertura segura. Nesse caso ele ganha cor/sublinhado do portal,
+     * mas não vira alvo de toque.
+     */
+    val link: Boolean = false
 ) {
     val hasStyle: Boolean
         get() = bold || italic || underline || strikethrough ||
-            colorArgb != null || !linkUrl.isNullOrBlank()
+            colorArgb != null || link || !linkUrl.isNullOrBlank()
 }
 
 /** Blocos do leitor nativo, na ordem editorial da matéria. */

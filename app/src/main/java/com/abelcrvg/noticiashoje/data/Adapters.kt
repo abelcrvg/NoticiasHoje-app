@@ -36,7 +36,7 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.6.2 (prototipo Android; leitor nativo com atribuicao da fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.6.3 (prototipo Android; leitor nativo com atribuicao da fonte)"
 
 internal fun httpGet(
     url: String,

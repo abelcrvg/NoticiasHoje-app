@@ -834,7 +834,7 @@ private fun NoticiasHojeApp(
                     if (selectedItem != null) {
                         SourceNameLabel(
                             sourceName = selectedItem.sourceName,
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.labelLarge
                         )
                     } else {
                         Text(
@@ -1705,7 +1705,7 @@ private fun SourceNameLabel(
     sourceName: String,
     modifier: Modifier = Modifier,
     isRead: Boolean = false,
-    style: TextStyle = MaterialTheme.typography.labelLarge
+    style: TextStyle = MaterialTheme.typography.labelMedium
 ) {
     val brand = sourceBrandColor(sourceName)
     val accent = when {
@@ -1715,21 +1715,21 @@ private fun SourceNameLabel(
     }
     Row(
         modifier = modifier
-            .background(accent.copy(alpha = if (isRead) 0.08f else 0.14f), RoundedCornerShape(999.dp))
-            .padding(horizontal = 8.dp, vertical = 3.dp),
+            .background(accent.copy(alpha = if (isRead) 0.06f else 0.10f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Box(
             modifier = Modifier
-                .size(8.dp)
+                .size(6.dp)
                 .background(accent, CircleShape)
         )
         Text(
             text = sourceName,
             style = style,
             color = accent,
-            fontWeight = FontWeight.Bold,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -1761,7 +1761,7 @@ private fun buildImageLoader(context: android.content.Context): ImageLoader {
             val request = chain.request().newBuilder()
                 .header(
                     "User-Agent",
-                    "NoticiasHoje/0.6.2 (prototipo Android; leitor nativo com atribuicao da fonte)"
+                    "NoticiasHoje/0.6.3 (prototipo Android; leitor nativo com atribuicao da fonte)"
                 )
                 .header(
                     "Accept",
@@ -2665,7 +2665,7 @@ private fun SettingsScreen(
                             SourceNameLabel(
                                 sourceName = source.name,
                                 isRead = !source.enabled,
-                                style = MaterialTheme.typography.titleSmall
+                                style = MaterialTheme.typography.labelLarge
                             )
                             Text(
                                 source.homepageUrl,

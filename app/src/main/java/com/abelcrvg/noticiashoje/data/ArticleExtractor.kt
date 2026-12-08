@@ -403,12 +403,14 @@ class ArticleExtractor {
             body?.select(JUNK_SELECTORS)?.remove()
             if (body != null) {
                 val blocks = mutableListOf<ArticleBlock>()
-                val blockElements = body.select("h2, h3, p, blockquote, ul, ol")
-                    .filter { element ->
-                        element.parents().none {
-                            it.tagName() in setOf("blockquote", "li")
-                        }
-                    }
+                val blockElements = body.select(
+                    "h2, h3, p, blockquote, ul, ol, div, section"
+                ).filter { element ->
+                    element.parents().none {
+                        it.tagName() in setOf("blockquote", "li")
+                    } && (element.tagName().lowercase() !in setOf("div", "section") ||
+                        isLeafTextBlock(element))
+                }
                 if (blockElements.isEmpty()) {
                     val formatted = extractFormattedText(body, baseUri)
                     if (formatted.text.isNotBlank()) {
@@ -581,6 +583,19 @@ class ArticleExtractor {
         return if (totalChars(bodyBlocks) > totalChars(bestBlocks)) bodyBlocks else bestBlocks
     }
 
+    /**
+     * Alguns portais colocam o parágrafo num <div>/<section> com spans e
+     * links, sem <p>. Aceita só o bloco "folha" (sem outro bloco de texto
+     * dentro) para capturar esses trechos e seus links sem duplicar os
+     * parágrafos que já entram pelos elementos filhos.
+     */
+    private fun isLeafTextBlock(element: Element): Boolean {
+        if (element.tagName().lowercase() !in setOf("div", "section")) return false
+        if (element.text().trim().length < MIN_PARAGRAPH_CHARS) return false
+        return element.select("p, h2, h3, blockquote, ul, ol, figure, div, section")
+            .none { it.text().isNotBlank() }
+    }
+
     private fun blocksFromContainer(
         container: Element,
         articleTitle: String
@@ -589,7 +604,14 @@ class ArticleExtractor {
         clone.select(JUNK_SELECTORS).remove()
         val blocks = mutableListOf<ArticleBlock>()
         val seenImages = mutableSetOf<String>()
-        for (element in clone.select("h2, h3, p, blockquote, ul, ol, figure")) {
+        for (element in clone.select(
+            "h2, h3, p, blockquote, ul, ol, figure, div, section"
+        )) {
+            if (element.tagName().lowercase() in setOf("div", "section") &&
+                !isLeafTextBlock(element)
+            ) {
+                continue
+            }
             when (element.tagName()) {
                 "h2", "h3" -> {
                     val formatted = extractFormattedText(element, container.baseUri(), ancestorStyle(element, container))
@@ -864,7 +886,12 @@ class ArticleExtractor {
                 val scheme = resolved?.let {
                     runCatching { URI(it).scheme?.lowercase() }.getOrNull()
                 }
+                // A cor herdada do parágrafo/contêiner é a cor neutra do
+                // corpo, não a cor do link. Limpa aqui para o leitor usar
+                // a cor de link do portal; style inline do próprio <a> ou
+                // de um descendente (span/font) ainda pode definir a cor.
                 style = style.copy(
+                    colorArgb = null,
                     linkUrl = resolved?.takeIf { scheme == "http" || scheme == "https" }
                 )
             }

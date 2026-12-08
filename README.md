@@ -179,14 +179,18 @@ Observações sobre as fontes novas:
   fonte, categoria e só não lidas, respeitando agrupamento e lidas em
   cinza. Histórico de buscas recentes persistente (até 12, sem
   duplicar), tocável para repetir e limpável.
-- **Cor de marca por fonte**: cada fonte conhecida tem sua cor
-  característica (G1 vermelho, UOL laranja, CNN Brasil e BBC News
-  Brasil vermelhos, Agência Brasil azul, ge verde, Tecnoblog,
-  Canaltech e TecMundo azuis, IGN Brasil vermelho, GameVicio laranja
-  e Voxel roxo), usada no nome da fonte nos cards, no briefing, no
-  filtro de fontes e no cabeçalho do leitor, com ajuste de contraste
-  para os temas claro/escuro e paletas. Notícia lida continua em
-  cinza e fonte personalizada usa a cor primária do app.
+- **Cor de marca por fonte**: todas as 12 fontes conhecidas têm cor
+  característica saturada e distinta (G1 vermelho, UOL laranja, CNN
+  Brasil vermelho, Agência Brasil azul-petróleo, BBC News Brasil
+  vermelho, ge verde, Tecnoblog índigo, Canaltech ciano, TecMundo
+  azul vivo, IGN Brasil vermelho, GameVicio laranja e Voxel roxo),
+  mostrada em selo com ponto e fundo tingido no nome da fonte nos
+  cards, no briefing, no filtro de fontes, no grupo "+N fontes", nas
+  configurações, na barra superior e no cabeçalho/rodapé do leitor.
+  O ajuste de contraste mexe na luminosidade preservando o matiz,
+  para a cor não lavar até cinza nos temas claro/escuro e paletas.
+  Notícia lida usa a mesma cor esmaecida e fonte personalizada usa a
+  cor primária do app.
 - Atualização manual (botão no topo) com até 4 fontes buscadas em
   paralelo (homepage e complementos de cada portal continuam em
   sequência e espaçados), progresso "X de Y fontes" na tela e lista
@@ -223,8 +227,10 @@ Observações sobre as fontes novas:
   (resumo, busca e tradução continuam usando o texto puro) e vão junto
   no ler mais tarde offline; artigos antigos salvos sem formatação
   continuam abrindo. Frase com link dentro do texto aparece na cor de
-  link característica do portal (ex.: vermelho no G1), mesmo sem cor
-  inline no HTML; cor explícita do site manda, e o sublinhado/toque
+  link característica de cada portal (vermelho no G1/CNN/BBC/IGN,
+  laranja no UOL/GameVicio, verde no ge, roxo no Voxel etc.), mesmo
+  sem cor inline no HTML e mesmo quando o link herda a cor neutra do
+  corpo do texto; cor saturada explícita do site manda, e o sublinhado/toque
   abrindo no navegador é mantido com contraste legível. A cor do site é ajustada só quando ficaria ilegível
   no tema claro/escuro atual. No texto traduzido, a formatação inline é
   omitida em vez de cair em trechos errados.

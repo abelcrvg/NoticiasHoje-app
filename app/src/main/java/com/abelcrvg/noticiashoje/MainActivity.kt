@@ -19,6 +19,8 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -39,6 +41,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -713,11 +716,19 @@ private fun NoticiasHojeApp(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = selected?.sourceName ?: "Notícias Hoje",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    val selectedItem = selected
+                    if (selectedItem != null) {
+                        SourceNameLabel(
+                            sourceName = selectedItem.sourceName,
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    } else {
+                        Text(
+                            text = "Notícias Hoje",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 },
                 navigationIcon = {
                     if (selected != null) {
@@ -1075,6 +1086,7 @@ private fun HomeScreen(
                     },
                     colors = if (brand != null) {
                         FilterChipDefaults.filterChipColors(
+                            containerColor = brand.copy(alpha = 0.14f),
                             labelColor = brand,
                             selectedContainerColor = brand,
                             selectedLabelColor = readableOnColor(brand)
@@ -1260,6 +1272,62 @@ private fun sourceBrandColor(sourceName: String): Color? {
     return readableSiteColor(Color(argb), MaterialTheme.colorScheme.surface)
 }
 
+/** Cor da fonte esmaecida para notícia lida, sem virar cinza total. */
+@Composable
+private fun mutedSourceColor(sourceName: String): Color {
+    val brand = sourceBrandColor(sourceName)
+        ?: return MaterialTheme.colorScheme.onSurfaceVariant
+    val gray = MaterialTheme.colorScheme.onSurfaceVariant
+    return Color(
+        red = brand.red * 0.45f + gray.red * 0.55f,
+        green = brand.green * 0.45f + gray.green * 0.55f,
+        blue = brand.blue * 0.45f + gray.blue * 0.55f,
+        alpha = 1f
+    )
+}
+
+/**
+ * Selo com ponto + nome da fonte na cor característica do portal.
+ * O fundo tingido deixa a cor visível mesmo quando o nome colorido
+ * sozinho pareceria a cor primária do app. Fonte personalizada usa a
+ * cor primária; notícia lida usa a cor esmaecida.
+ */
+@Composable
+private fun SourceNameLabel(
+    sourceName: String,
+    modifier: Modifier = Modifier,
+    isRead: Boolean = false,
+    style: TextStyle = MaterialTheme.typography.labelLarge
+) {
+    val brand = sourceBrandColor(sourceName)
+    val accent = when {
+        isRead -> mutedSourceColor(sourceName)
+        brand != null -> brand
+        else -> MaterialTheme.colorScheme.primary
+    }
+    Row(
+        modifier = modifier
+            .background(accent.copy(alpha = if (isRead) 0.08f else 0.14f), RoundedCornerShape(999.dp))
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(accent, CircleShape)
+        )
+        Text(
+            text = sourceName,
+            style = style,
+            color = accent,
+            fontWeight = FontWeight.Bold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
 /** Preto ou branco, o que tiver mais contraste sobre [background]. */
 private fun readableOnColor(background: Color): Color =
     if (contrastRatio(Color.Black, background) >=
@@ -1312,7 +1380,6 @@ private fun DailyBriefingCard(
                 sectionEntries.forEach { entry ->
                     val item = entry.item
                     val isRead = item.link in readLinks
-                    val brand = sourceBrandColor(item.sourceName)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1332,15 +1399,9 @@ private fun DailyBriefingCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = item.sourceName,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isRead) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                } else {
-                                    brand ?: MaterialTheme.colorScheme.primary
-                                }
+                            SourceNameLabel(
+                                sourceName = item.sourceName,
+                                isRead = isRead
                             )
                             val details = listOfNotNull(
                                 formatTime(
@@ -1444,14 +1505,8 @@ private fun NewsCard(
     }
     val secondaryColor = MaterialTheme.colorScheme.onSurfaceVariant
         .copy(alpha = if (isRead) 0.65f else 1f)
-    // Nome da fonte na cor de marca do portal (ajustada ao tema);
-    // notícia lida continua em cinza.
-    val brandColor = sourceBrandColor(item.sourceName)
-    val sourceColor = if (isRead) {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    } else {
-        brandColor ?: MaterialTheme.colorScheme.primary
-    }
+    // Nome da fonte em selo na cor de marca do portal (ajustada ao
+    // tema); notícia lida usa a mesma cor esmaecida.
 
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
@@ -1484,15 +1539,12 @@ private fun NewsCard(
             }
             Column(modifier = Modifier.padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = item.sourceName,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = sourceColor,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                    SourceNameLabel(
+                        sourceName = item.sourceName,
+                        isRead = isRead,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    Spacer(Modifier.weight(1f))
                     if (isRead) {
                         IconButton(onClick = onMarkUnread, modifier = Modifier.size(36.dp)) {
                             Icon(
@@ -1622,16 +1674,9 @@ private fun NewsCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = other.sourceName,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (otherRead) {
-                                        secondaryColor
-                                    } else {
-                                        sourceBrandColor(other.sourceName)
-                                            ?: MaterialTheme.colorScheme.primary
-                                    }
+                                SourceNameLabel(
+                                    sourceName = other.sourceName,
+                                    isRead = otherRead
                                 )
                                 Text(
                                     text = other.title,
@@ -1674,7 +1719,7 @@ private fun NewsCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun SettingsScreen(
     settings: AppSettings,
@@ -1995,15 +2040,10 @@ private fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                source.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (source.enabled) {
-                                    MaterialTheme.colorScheme.onSurface
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                }
+                            SourceNameLabel(
+                                sourceName = source.name,
+                                isRead = !source.enabled,
+                                style = MaterialTheme.typography.titleSmall
                             )
                             Text(
                                 source.homepageUrl,
@@ -2048,11 +2088,14 @@ private fun SettingsScreen(
 
         HorizontalDivider()
         SettingsSectionTitle("Fontes do app")
-        Text(
-            text = NewsSources.all.joinToString(", ") { it.name },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            NewsSources.all.forEach { source ->
+                SourceNameLabel(sourceName = source.name)
+            }
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -2173,7 +2216,8 @@ private fun ReaderScreen(
                 Spacer(Modifier.height(10.dp))
                 OutlinedButton(onClick = ::openOriginal, modifier = Modifier.fillMaxWidth()) {
                     Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Text("  Ver original em ${item.sourceName}")
+                    Text("  Ver original em ")
+                    SourceNameLabel(sourceName = item.sourceName)
                 }
             }
         }
@@ -2202,12 +2246,7 @@ private fun ReaderHeader(
     subtitle: String?,
     settings: AppSettings
 ) {
-    Text(
-        text = sourceName,
-        style = MaterialTheme.typography.labelLarge,
-        color = sourceBrandColor(sourceName) ?: MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.Bold
-    )
+    SourceNameLabel(sourceName = sourceName)
     Spacer(Modifier.height(10.dp))
     Text(
         text = title,
@@ -2343,13 +2382,7 @@ private fun ArticleReader(
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text(
-                    text = displayed.sourceName,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = sourceBrandColor(displayed.sourceName)
-                        ?: MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.Bold
-                )
+                SourceNameLabel(sourceName = displayed.sourceName)
                 Text(
                     text = displayed.title,
                     style = MaterialTheme.typography.displaySmall,
@@ -2543,11 +2576,17 @@ private fun ArticleReader(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 HorizontalDivider()
-                Text(
-                    text = "Fonte: ${displayed.sourceName}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "Fonte:",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    SourceNameLabel(sourceName = displayed.sourceName)
+                }
                 TextButton(onClick = onOpenOriginal) {
                     Icon(Icons.Filled.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
                     Text("  Ver original")
@@ -2738,10 +2777,18 @@ private fun FormattedReaderText(
                 addStyle(
                     SpanStyle(
                         color = when {
-                            span.colorArgb != null -> readableSiteColor(
-                                Color(span.colorArgb),
-                                background
-                            )
+                            // Cor saturada definida pelo site manda. Cor
+                            // neutra (preto/cinza) num link costuma ser a
+                            // cor do corpo herdada na extração antiga, então
+                            // a cor de link do portal aparece para todas
+                            // as fontes, não só onde o HTML é limpo.
+                            span.colorArgb != null &&
+                                (span.linkUrl.isNullOrBlank() ||
+                                    !isNearNeutralColor(Color(span.colorArgb))) ->
+                                readableSiteColor(
+                                    Color(span.colorArgb),
+                                    background
+                                )
                             !span.linkUrl.isNullOrBlank() -> linkColor
                             else -> Color.Unspecified
                         },
@@ -2806,34 +2853,88 @@ private fun FormattedReaderText(
 private const val LINK_ANNOTATION_TAG = "inline-link"
 
 /**
- * Ajusta a cor do site só o necessário para leitura no fundo atual:
- * se o contraste já é suficiente, mantém; senão mistura em direção ao
- * preto ou ao branco (o que der mais contraste) até ficar legível.
+ * Ajusta a cor do site só o necessário para leitura no fundo atual,
+ * mexendo na luminosidade e preservando matiz/saturação. Misturar com
+ * preto/branco lavava laranja, verde e roxo até parecer cinza; aqui a
+ * cor continua reconhecível no claro e no escuro.
  */
 private fun readableSiteColor(siteColor: Color, background: Color): Color {
     val opaque = siteColor.copy(alpha = 1f)
     if (contrastRatio(opaque, background) >= MIN_TEXT_CONTRAST) return opaque
-    val target = if (
-        contrastRatio(Color.Black, background) >= contrastRatio(Color.White, background)
-    ) {
-        Color.Black
-    } else {
-        Color.White
+    val hsl = rgbToHsl(opaque)
+    val darken = contrastRatio(Color.Black, background) >=
+        contrastRatio(Color.White, background)
+    var best = opaque
+    for (step in 1..40) {
+        val lightness = if (darken) {
+            (hsl[2] - step * 0.02f).coerceAtLeast(0.04f)
+        } else {
+            (hsl[2] + step * 0.02f).coerceAtMost(0.96f)
+        }
+        // Saturação mínima para a cor não virar cinza no ajuste.
+        val saturation = max(hsl[1], 0.55f)
+        val adjusted = hslToColor(hsl[0], saturation, lightness)
+        best = adjusted
+        if (contrastRatio(adjusted, background) >= MIN_TEXT_CONTRAST) {
+            return adjusted
+        }
+        if (lightness <= 0.04f || lightness >= 0.96f) break
     }
-    for (step in 1..10) {
-        val fraction = step / 10f
-        val adjusted = Color(
-            red = opaque.red + (target.red - opaque.red) * fraction,
-            green = opaque.green + (target.green - opaque.green) * fraction,
-            blue = opaque.blue + (target.blue - opaque.blue) * fraction,
-            alpha = 1f
-        )
-        if (contrastRatio(adjusted, background) >= MIN_TEXT_CONTRAST) return adjusted
-    }
-    return target
+    return best
 }
 
 private const val MIN_TEXT_CONTRAST = 4.5
+
+/** Preto/cinza/branco: pouca saturação, sem identidade de cor. */
+private fun isNearNeutralColor(color: Color): Boolean {
+    val maxComponent = max(color.red, max(color.green, color.blue))
+    val minComponent = min(color.red, min(color.green, color.blue))
+    return maxComponent - minComponent < 0.08f
+}
+
+/** RGB -> [matiz 0..360, saturação 0..1, luminosidade 0..1]. */
+private fun rgbToHsl(color: Color): FloatArray {
+    val maxComponent = max(color.red, max(color.green, color.blue))
+    val minComponent = min(color.red, min(color.green, color.blue))
+    val lightness = (maxComponent + minComponent) / 2f
+    val delta = maxComponent - minComponent
+    if (delta < 0.0001f) return floatArrayOf(0f, 0f, lightness)
+    val saturation = if (lightness > 0.5f) {
+        delta / (2f - maxComponent - minComponent)
+    } else {
+        delta / (maxComponent + minComponent)
+    }
+    val hue = when (maxComponent) {
+        color.red -> 60f * (((color.green - color.blue) / delta) % 6f)
+        color.green -> 60f * ((color.blue - color.red) / delta + 2f)
+        else -> 60f * ((color.red - color.green) / delta + 4f)
+    }
+    return floatArrayOf(
+        (hue + 360f) % 360f,
+        saturation.coerceIn(0f, 1f),
+        lightness.coerceIn(0f, 1f)
+    )
+}
+
+private fun hslToColor(hue: Float, saturation: Float, lightness: Float): Color {
+    val chroma = (1f - abs(2f * lightness - 1f)) * saturation
+    val x = chroma * (1f - abs((hue / 60f) % 2f - 1f))
+    val match = lightness - chroma / 2f
+    val (red, green, blue) = when {
+        hue < 60f -> Triple(chroma, x, 0f)
+        hue < 120f -> Triple(x, chroma, 0f)
+        hue < 180f -> Triple(0f, chroma, x)
+        hue < 240f -> Triple(0f, x, chroma)
+        hue < 300f -> Triple(x, 0f, chroma)
+        else -> Triple(chroma, 0f, x)
+    }
+    return Color(
+        red = (red + match).coerceIn(0f, 1f),
+        green = (green + match).coerceIn(0f, 1f),
+        blue = (blue + match).coerceIn(0f, 1f),
+        alpha = 1f
+    )
+}
 
 private fun contrastRatio(first: Color, second: Color): Double {
     val firstLuminance = relativeLuminance(first)

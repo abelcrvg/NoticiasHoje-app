@@ -3,12 +3,18 @@ package com.abelcrvg.noticiashoje.data
 import android.content.Context
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
 /**
- * Busca as fontes em sequência, com espaçamento entre requisições.
+ * Busca as fontes em paralelo com limite de concorrência, mantendo os
+ * complementos de cada fonte em sequência e espaçados dentro do portal.
  *
  * A homepage continua sendo a fonte dos destaques quentes/recentes. Um
  * único RSS costuma trazer só 10–20 itens, parte repetida da homepage, então
@@ -42,7 +48,8 @@ class NewsRepository(context: Context) {
             // de uma versão anterior.
             items = clearRepeatedCardImages(cached.items),
             outcomes = emptyList(),
-            fetchedAtMillis = cached.fetchedAtMillis
+            fetchedAtMillis = cached.fetchedAtMillis,
+            fromCache = true
         ).also {
             memoryCache = it
             memorySignature = cached.sourcesSignature
@@ -50,9 +57,19 @@ class NewsRepository(context: Context) {
         }
     }
 
+    /**
+     * Atualiza o feed buscando até [MAX_PARALLEL_SOURCES] fontes ao mesmo
+     * tempo. [onProgress] é chamado conforme cada fonte responde e
+     * [onPartialResult] recebe a lista já mesclada com o cache a cada
+     * fonte concluída (menos na última, que é o retorno final), para a
+     * tela atualizar progressivamente sem travar no cache antigo.
+     * Cancelamento da corrotina chamadora cancela as buscas pendentes.
+     */
     suspend fun load(
         sources: List<SourceConfig>,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        onProgress: (RefreshProgress) -> Unit = {},
+        onPartialResult: (NewsResult) -> Unit = {}
     ): NewsResult {
         val signature = sourcesSignature(sources)
         val now = System.currentTimeMillis()
@@ -62,16 +79,115 @@ class NewsRepository(context: Context) {
             !memoryForceRefresh &&
             now - cached.fetchedAtMillis < CACHE_TTL_MILLIS
         ) {
+            onProgress(RefreshProgress(sources.size, sources.size))
             return cached
         }
 
-        val outcomes = withContext(Dispatchers.IO) {
-            sources.mapIndexed { index, config ->
-                if (index > 0) delay(REQUEST_SPACING_MILLIS)
-                fetchSource(config)
+        onProgress(RefreshProgress(0, sources.size))
+        val outcomes = fetchAllSources(sources) { completed, outcome, partialOutcomes ->
+            onProgress(
+                RefreshProgress(
+                    completedSources = completed,
+                    totalSources = sources.size,
+                    lastSourceName = outcome.sourceName
+                )
+            )
+            if (completed < sources.size) {
+                // Lista progressiva: o que já respondeu entra na tela
+                // mesclado ao cache, sem salvar cache parcial nem
+                // enriquecer datas ainda (isso fica para o final).
+                onPartialResult(
+                    withContext(Dispatchers.Default) {
+                        buildResult(
+                            outcomes = partialOutcomes,
+                            cached = cached,
+                            sources = sources,
+                            signature = signature,
+                            now = now,
+                            enrichDates = false,
+                            saveCache = false
+                        )
+                    }
+                )
             }
         }
 
+        return withContext(Dispatchers.Default) {
+            buildResult(
+                outcomes = outcomes,
+                cached = cached,
+                sources = sources,
+                signature = signature,
+                now = now,
+                enrichDates = true,
+                saveCache = true
+            )
+        }
+    }
+
+    /**
+     * Busca todas as fontes com no máximo [MAX_PARALLEL_SOURCES] ao mesmo
+     * tempo. Dentro de cada fonte, homepage e complementos continuam em
+     * sequência e espaçados, então nenhum portal recebe rajada. Falha de
+     * uma fonte não derruba as outras. [onSourceDone] recebe a contagem,
+     * o resultado da fonte e os resultados acumulados até aqui, na ordem
+     * original das fontes.
+     */
+    private suspend fun fetchAllSources(
+        sources: List<SourceConfig>,
+        onSourceDone: suspend (Int, SourceOutcome, List<SourceOutcome>) -> Unit
+    ): List<SourceOutcome> = coroutineScope {
+        val semaphore = Semaphore(MAX_PARALLEL_SOURCES)
+        val completedChannel = Channel<Pair<Int, SourceOutcome>>(Channel.UNLIMITED)
+        val jobs = sources.mapIndexed { index, config ->
+            async(Dispatchers.IO) {
+                val outcome = semaphore.withPermit {
+                    // Pequeno escalonamento da primeira leva para não
+                    // disparar todas as homepages no mesmo instante.
+                    if (index < MAX_PARALLEL_SOURCES) {
+                        delay(index * START_STAGGER_MILLIS)
+                    }
+                    try {
+                        fetchSource(config)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Falha inesperada de uma fonte não derruba as outras.
+                        SourceOutcome(
+                            sourceName = config.name,
+                            items = emptyList(),
+                            failure = e.toSourceFailure()
+                        )
+                    }
+                }
+                completedChannel.send(index to outcome)
+                outcome
+            }
+        }
+        val slots = arrayOfNulls<SourceOutcome>(sources.size)
+        repeat(sources.size) { done ->
+            val (index, outcome) = completedChannel.receive()
+            slots[index] = outcome
+            onSourceDone(done + 1, outcome, slots.filterNotNull())
+        }
+        jobs.forEach { it.await() }
+        slots.filterNotNull()
+    }
+
+    /**
+     * Mescla os resultados das fontes com o cache acumulado e ordena o
+     * feed. Com [saveCache] falso (lista progressiva), não grava cache
+     * nem memória: é só exibição enquanto o resto carrega.
+     */
+    private suspend fun buildResult(
+        outcomes: List<SourceOutcome>,
+        cached: NewsResult?,
+        sources: List<SourceConfig>,
+        signature: String,
+        now: Long,
+        enrichDates: Boolean,
+        saveCache: Boolean
+    ): NewsResult {
         val fresh = outcomes.flatMap { it.items }
         val failedSourceNames = outcomes
             .filter { it.failure != null }
@@ -87,8 +203,9 @@ class NewsRepository(context: Context) {
                 fetchedAtMillis = cached.fetchedAtMillis,
                 hasCachedItemsFromFailedSources = cached.items.any { item ->
                     item.sourceName in failedSourceNames
-                }
-            ).also { memoryCache = it }
+                },
+                fromCache = true
+            ).also { if (saveCache) memoryCache = it }
         }
 
         val activeSourceNames = sources.map { it.name }.toSet()
@@ -106,12 +223,14 @@ class NewsRepository(context: Context) {
             return item.copy(firstSeenAtMillis = firstSeen)
         }
 
-        val freshHomepage = enrichTopHighlightDates(
-            items = fresh
-                .filter { it.origin == NewsOrigin.HOMEPAGE }
-                .map(::stampFirstSeen),
-            sources = sources
-        )
+        val homepageItems = fresh
+            .filter { it.origin == NewsOrigin.HOMEPAGE }
+            .map(::stampFirstSeen)
+        val freshHomepage = if (enrichDates) {
+            enrichTopHighlightDates(items = homepageItems, sources = sources)
+        } else {
+            homepageItems
+        }
         val freshSupplement = fresh
             .filter { it.origin == NewsOrigin.SUPPLEMENT }
             .map(::stampFirstSeen)
@@ -150,10 +269,25 @@ class NewsRepository(context: Context) {
             .mapNotNull { item ->
                 mergedByLink[item.link]?.copy(item = item)
             }
-        val retained = retainFeed(arrangeFeed(cleaned), sources)
+        // Duplicadas quase iguais da mesma fonte (URLs diferentes, título
+        // levemente mexido) não ocupam dois cards nem contam duas vezes.
+        val dedupedByLink = dedupeNearDuplicatesSameSource(cleaned.map { it.item })
+            .associateBy { it.link }
+        val retained = retainFeed(
+            arrangeFeed(
+                cleaned.mapNotNull { entry ->
+                    dedupedByLink[entry.item.link]?.let { entry.copy(item = it) }
+                }
+            ),
+            sources
+        )
 
-        val fetchedAt = System.currentTimeMillis()
-        cacheStore.save(retained, fetchedAt, signature)
+        val fetchedAt = if (saveCache) {
+            System.currentTimeMillis()
+        } else {
+            cached?.fetchedAtMillis ?: now
+        }
+        if (saveCache) cacheStore.save(retained, fetchedAt, signature)
         return NewsResult(
             items = retained,
             outcomes = outcomes,
@@ -162,9 +296,11 @@ class NewsRepository(context: Context) {
                 entry.cacheOnly && entry.item.sourceName in failedSourceNames
             }
         ).also {
-            memoryCache = it
-            memorySignature = signature
-            memoryForceRefresh = false
+            if (saveCache) {
+                memoryCache = it
+                memorySignature = signature
+                memoryForceRefresh = false
+            }
         }
     }
 
@@ -191,24 +327,34 @@ class NewsRepository(context: Context) {
 
         val enrichedDates = mutableMapOf<String, Long>()
         val startedAt = System.currentTimeMillis()
-        withContext(Dispatchers.IO) {
-            for ((index, item) in targets.withIndex()) {
-                if (System.currentTimeMillis() - startedAt > MAX_ENRICH_BUDGET_MILLIS) {
-                    break
+        val semaphore = Semaphore(MAX_PARALLEL_ENRICH)
+        val results = coroutineScope {
+            targets.mapIndexed { index, item ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        if (System.currentTimeMillis() - startedAt >
+                            MAX_ENRICH_BUDGET_MILLIS
+                        ) {
+                            return@withPermit null
+                        }
+                        if (index > 0) delay(ENRICH_SPACING_MILLIS)
+                        val assumeSaoPaulo = sourceByName[item.sourceName]
+                            ?.assumeSaoPauloTimeZone
+                            ?: assumeSaoPauloTimeZoneFor(item)
+                        val publishedAt = try {
+                            fetchArticlePublishedAtMillis(item, assumeSaoPaulo)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
+                        }
+                        publishedAt?.let { item.link to it }
+                    }
                 }
-                if (index > 0) delay(ENRICH_SPACING_MILLIS)
-                val assumeSaoPaulo = sourceByName[item.sourceName]
-                    ?.assumeSaoPauloTimeZone
-                    ?: assumeSaoPauloTimeZoneFor(item)
-                val publishedAt = try {
-                    fetchArticlePublishedAtMillis(item, assumeSaoPaulo)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (_: Exception) {
-                    null
-                }
-                if (publishedAt != null) enrichedDates[item.link] = publishedAt
-            }
+            }.map { it.await() }
+        }
+        results.filterNotNull().forEach { (link, publishedAt) ->
+            enrichedDates[link] = publishedAt
         }
         if (enrichedDates.isEmpty()) return items
         return items.map { item ->
@@ -609,6 +755,10 @@ class NewsRepository(context: Context) {
         /** Idade máxima do cache antes de varrer as homepages de novo. */
         const val CACHE_TTL_MILLIS = 20 * 60 * 1000L
         private const val REQUEST_SPACING_MILLIS = 450L
+        /** Fontes buscadas ao mesmo tempo (complementos seguem em sequência). */
+        private const val MAX_PARALLEL_SOURCES = 4
+        private const val START_STAGGER_MILLIS = 150L
+        private const val MAX_PARALLEL_ENRICH = 3
         private const val SUPPLEMENT_SPACING_MILLIS = 250L
         private const val RETRY_DELAY_MILLIS = 1_100L
         /** Meta de itens únicos por fonte ao complementar a quantidade. */

@@ -35,7 +35,11 @@ data class AppSettings(
     val colorPalette: ColorPalette = ColorPalette.AZUL,
     val readerFont: ReaderFont = ReaderFont.SANS,
     /** Escala do texto do leitor (1.0 = tamanho padrão). */
-    val readerFontScale: Float = 1.0f
+    val readerFontScale: Float = 1.0f,
+    /** Esconde notícias já lidas da tela inicial (histórico continua). */
+    val hideReadOnHome: Boolean = false,
+    /** Notifica notícia nova que casa com palavra seguida. */
+    val keywordAlertsEnabled: Boolean = false
 )
 
 class SettingsStore(context: Context) {
@@ -52,7 +56,9 @@ class SettingsStore(context: Context) {
         readerFont = runCatching {
             ReaderFont.valueOf(prefs.getString(KEY_FONT, ReaderFont.SANS.name)!!)
         }.getOrDefault(ReaderFont.SANS),
-        readerFontScale = prefs.getFloat(KEY_SCALE, 1.0f).coerceIn(MIN_SCALE, MAX_SCALE)
+        readerFontScale = prefs.getFloat(KEY_SCALE, 1.0f).coerceIn(MIN_SCALE, MAX_SCALE),
+        hideReadOnHome = prefs.getBoolean(KEY_HIDE_READ, false),
+        keywordAlertsEnabled = prefs.getBoolean(KEY_KEYWORD_ALERTS, false)
     )
 
     fun save(settings: AppSettings) {
@@ -61,6 +67,8 @@ class SettingsStore(context: Context) {
             .putString(KEY_PALETTE, settings.colorPalette.name)
             .putString(KEY_FONT, settings.readerFont.name)
             .putFloat(KEY_SCALE, settings.readerFontScale.coerceIn(MIN_SCALE, MAX_SCALE))
+            .putBoolean(KEY_HIDE_READ, settings.hideReadOnHome)
+            .putBoolean(KEY_KEYWORD_ALERTS, settings.keywordAlertsEnabled)
             .apply()
     }
 
@@ -71,6 +79,8 @@ class SettingsStore(context: Context) {
         private const val KEY_PALETTE = "paleta_cor"
         private const val KEY_FONT = "fonte_leitor"
         private const val KEY_SCALE = "tamanho_leitor"
+        private const val KEY_HIDE_READ = "ocultar_lidas_inicio"
+        private const val KEY_KEYWORD_ALERTS = "alertas_palavras_seguidas"
     }
 }
 
@@ -486,6 +496,47 @@ class KeywordStore(context: Context) {
     companion object {
         const val MAX_KEYWORDS = 30
         private const val KEY = "palavras"
+    }
+}
+
+/**
+ * URLs já vistas pelo sistema de alertas de palavras seguidas. Serve para
+ * notificar só notícia realmente nova: ao ativar os alertas, o feed atual
+ * é marcado como visto (sem notificar o passado) e cada atualização
+ * seguinte compara com este conjunto.
+ */
+class KeywordAlertStore(context: Context) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences("alertas_palavras", Context.MODE_PRIVATE)
+
+    fun isInitialized(): Boolean = prefs.getBoolean(KEY_INITIALIZED, false)
+
+    fun seenLinks(): Set<String> {
+        val raw = prefs.getString(KEY_SEEN, null) ?: return emptySet()
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i -> array.optString(i) }
+                .filter { it.isNotBlank() }
+                .toSet()
+        }.getOrDefault(emptySet())
+    }
+
+    /** Marca [links] como vistos, mantendo os mais recentes até o teto. */
+    fun markSeen(links: Collection<String>) {
+        if (links.isEmpty()) return
+        val merged = (links + seenLinks()).distinct().take(MAX_SEEN)
+        val array = JSONArray()
+        merged.forEach { array.put(it) }
+        prefs.edit()
+            .putString(KEY_SEEN, array.toString())
+            .putBoolean(KEY_INITIALIZED, true)
+            .apply()
+    }
+
+    private companion object {
+        const val KEY_SEEN = "urls_vistas"
+        const val KEY_INITIALIZED = "inicializado"
+        const val MAX_SEEN = 2_000
     }
 }
 

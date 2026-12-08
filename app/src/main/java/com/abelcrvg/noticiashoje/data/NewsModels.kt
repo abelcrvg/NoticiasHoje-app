@@ -123,9 +123,23 @@ data class NewsResult(
     val outcomes: List<SourceOutcome>,
     val fetchedAtMillis: Long,
     /** true quando itens salvos de fontes que falharam continuam na lista. */
-    val hasCachedItemsFromFailedSources: Boolean = false
+    val hasCachedItemsFromFailedSources: Boolean = false,
+    /** true quando é só o cache (sem varredura nova nesta chamada). */
+    val fromCache: Boolean = false
 ) {
     val failedSources: List<SourceOutcome> get() = outcomes.filter { it.failure != null }
+}
+
+/** Progresso de uma atualização: quantas fontes já responderam. */
+data class RefreshProgress(
+    val completedSources: Int,
+    val totalSources: Int,
+    /** Última fonte que respondeu, para a tela mostrar andamento útil. */
+    val lastSourceName: String? = null
+) {
+    val fraction: Float
+        get() = if (totalSources <= 0) 1f
+        else completedSources.toFloat() / totalSources.toFloat()
 }
 
 /** Blocos do leitor nativo, na ordem editorial da matéria. */

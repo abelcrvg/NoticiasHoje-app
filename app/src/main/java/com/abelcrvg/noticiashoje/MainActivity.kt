@@ -1,12 +1,16 @@
 package com.abelcrvg.noticiashoje
 
+import android.Manifest
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -115,6 +119,8 @@ import com.abelcrvg.noticiashoje.data.Category
 import com.abelcrvg.noticiashoje.data.ColorPalette
 import com.abelcrvg.noticiashoje.data.CustomSource
 import com.abelcrvg.noticiashoje.data.CustomSourcesStore
+import com.abelcrvg.noticiashoje.data.EXTRA_OPEN_FOLLOWING
+import com.abelcrvg.noticiashoje.data.KeywordAlertStore
 import com.abelcrvg.noticiashoje.data.KeywordStore
 import com.abelcrvg.noticiashoje.data.NewsItem
 import com.abelcrvg.noticiashoje.data.NewsRepository
@@ -124,16 +130,21 @@ import com.abelcrvg.noticiashoje.data.OfflineArticleStore
 import com.abelcrvg.noticiashoje.data.PositionStore
 import com.abelcrvg.noticiashoje.data.ReadStore
 import com.abelcrvg.noticiashoje.data.ReaderFont
+import com.abelcrvg.noticiashoje.data.RefreshProgress
 import com.abelcrvg.noticiashoje.data.SavedStore
 import com.abelcrvg.noticiashoje.data.SettingsStore
 import com.abelcrvg.noticiashoje.data.ThemeMode
 import com.abelcrvg.noticiashoje.data.TranslationCacheStore
+import com.abelcrvg.noticiashoje.data.canPostNotifications
 import com.abelcrvg.noticiashoje.data.failureWarning
 import com.abelcrvg.noticiashoje.data.groupSimilarNews
 import com.abelcrvg.noticiashoje.data.looksEnglish
 import com.abelcrvg.noticiashoje.data.matchedKeyword
 import com.abelcrvg.noticiashoje.data.normalizeHomepageUrl
+import com.abelcrvg.noticiashoje.data.notifyKeywordMatches
 import com.abelcrvg.noticiashoje.data.suggestedSourceName
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -144,14 +155,23 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
+
+    /** Incrementa quando a notificação de palavra seguida é tocada. */
+    private var followingRequest by mutableStateOf(0)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (intent?.getBooleanExtra(EXTRA_OPEN_FOLLOWING, false) == true) {
+            followingRequest++
+            intent.removeExtra(EXTRA_OPEN_FOLLOWING)
+        }
         val settingsStore = SettingsStore(this)
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }
             NoticiasHojeTheme(settings.themeMode, settings.colorPalette) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     NoticiasHojeApp(
+                        followingRequest = followingRequest,
                         settings = settings,
                         onSettingsChange = { updated ->
                             settings = updated
@@ -160,6 +180,15 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(EXTRA_OPEN_FOLLOWING, false)) {
+            followingRequest++
+            intent.removeExtra(EXTRA_OPEN_FOLLOWING)
         }
     }
 }
@@ -433,6 +462,7 @@ private enum class AppTab(val label: String, val icon: ImageVector) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NoticiasHojeApp(
+    followingRequest: Int,
     settings: AppSettings,
     onSettingsChange: (AppSettings) -> Unit
 ) {
@@ -442,6 +472,7 @@ private fun NoticiasHojeApp(
     val readStore = remember { ReadStore(context) }
     val customSourcesStore = remember { CustomSourcesStore(context) }
     val keywordStore = remember { KeywordStore(context) }
+    val keywordAlertStore = remember { KeywordAlertStore(context) }
     val offlineStore = remember { OfflineArticleStore(context) }
     val positionStore = remember { PositionStore(context) }
     val articleRepository = remember { ArticleRepository() }
@@ -452,6 +483,8 @@ private fun NoticiasHojeApp(
     var result by remember { mutableStateOf(repository.cachedResult()) }
     var loading by remember { mutableStateOf(result == null) }
     var refreshing by remember { mutableStateOf(false) }
+    var refreshProgress by remember { mutableStateOf<RefreshProgress?>(null) }
+    var refreshJob by remember { mutableStateOf<Job?>(null) }
     var query by remember { mutableStateOf("") }
     var categoryFilter by remember { mutableStateOf(CategoryFilter.TODAS) }
     var sourceFilter by remember { mutableStateOf<String?>(null) }
@@ -483,24 +516,89 @@ private fun NoticiasHojeApp(
     fun activeSources() = NewsSources.all +
         customSources.filter { it.enabled }.map { it.toSourceConfig() }
 
-    fun refresh(force: Boolean) {
-        scope.launch {
-            if (result == null) loading = true else refreshing = true
-            runCatching { repository.load(activeSources(), forceRefresh = force) }
-                .onSuccess {
-                    result = it
-                    // Atualização manual: volta ao topo, sem restaurar
-                    // a posição antiga sobre um feed novo.
-                    if (force) feedListState.scrollToItem(0)
-                }
-            loading = false
-            refreshing = false
+    fun checkKeywordAlerts(
+        updated: NewsResult,
+        keywordsSnapshot: List<String>,
+        alertsEnabled: Boolean
+    ) {
+        if (!alertsEnabled || keywordsSnapshot.isEmpty()) return
+        if (!keywordAlertStore.isInitialized()) {
+            // Primeira vez: marca o feed atual como visto, sem notificar
+            // notícias que já estavam aí antes dos alertas existirem.
+            keywordAlertStore.markSeen(updated.items.map { it.link })
+            return
         }
+        val seen = keywordAlertStore.seenLinks()
+        val matches = updated.items
+            .filter { it.link !in seen }
+            .mapNotNull { item ->
+                matchedKeyword(item, keywordsSnapshot)?.let { item to it }
+            }
+        if (matches.isNotEmpty()) {
+            notifyKeywordMatches(context, matches)
+        }
+        keywordAlertStore.markSeen(updated.items.map { it.link })
+    }
+
+    fun refresh(force: Boolean) {
+        // Uma atualização por vez: toques repetidos não duplicam buscas.
+        if (refreshJob?.isActive == true) return
+        val keywordsSnapshot = keywords
+        val alertsEnabled = settings.keywordAlertsEnabled
+        refreshJob = scope.launch {
+            if (result == null) loading = true else refreshing = true
+            try {
+                val updated = repository.load(
+                    activeSources(),
+                    forceRefresh = force,
+                    onProgress = { progress -> refreshProgress = progress },
+                    onPartialResult = { partial ->
+                        // Lista progressiva: fontes que já responderam
+                        // entram na tela sem esperar as demais.
+                        if (partial.items.isNotEmpty()) result = partial
+                    }
+                )
+                result = updated
+                if (!updated.fromCache) {
+                    checkKeywordAlerts(updated, keywordsSnapshot, alertsEnabled)
+                }
+                // Atualização manual: volta ao topo, sem restaurar
+                // a posição antiga sobre um feed novo.
+                if (force) feedListState.scrollToItem(0)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Mantém o feed salvo na tela; o erro por fonte já vem
+                // classificado no resultado quando a varredura roda.
+            } finally {
+                loading = false
+                refreshing = false
+                refreshProgress = null
+            }
+        }
+    }
+
+    fun handleSettingsChange(updated: AppSettings) {
+        if (updated.keywordAlertsEnabled && !settings.keywordAlertsEnabled) {
+            // Ao ativar, o feed atual vira "já visto": só notícia que
+            // aparecer depois disso gera notificação.
+            keywordAlertStore.markSeen(result?.items.orEmpty().map { it.link })
+        }
+        onSettingsChange(updated)
     }
 
     // Ao abrir: mostra o cache e só varre de novo se estiver velho
     // ou se as fontes tiverem mudado (o repositório decide).
     LaunchedEffect(Unit) { refresh(force = false) }
+
+    // Toque na notificação de palavra seguida: abre no filtro Seguindo.
+    LaunchedEffect(followingRequest) {
+        if (followingRequest > 0) {
+            selected = null
+            tab = AppTab.INICIO
+            followingOnly = true
+        }
+    }
 
     fun updateCustomSources(updated: List<CustomSource>) {
         customSources = updated
@@ -595,7 +693,7 @@ private fun NoticiasHojeApp(
                 },
                 actions = {
                     if (selected == null && tab == AppTab.INICIO) {
-                        IconButton(onClick = { refresh(force = true) }, enabled = !refreshing) {
+                        IconButton(onClick = { refresh(force = true) }, enabled = !refreshing && !loading) {
                             Icon(Icons.Filled.Refresh, contentDescription = "Atualizar notícias")
                         }
                     }
@@ -664,7 +762,12 @@ private fun NoticiasHojeApp(
                     keywords = keywords,
                     followingOnly = followingOnly,
                     onFollowingChange = { followingOnly = it },
-                    downloadedLinks = downloadedLinks
+                    downloadedLinks = downloadedLinks,
+                    refreshProgress = refreshProgress,
+                    hideRead = settings.hideReadOnHome,
+                    onHideReadChange = { hide ->
+                        handleSettingsChange(settings.copy(hideReadOnHome = hide))
+                    }
                 )
 
                 tab == AppTab.LER_MAIS_TARDE -> SavedListScreen(
@@ -695,7 +798,7 @@ private fun NoticiasHojeApp(
 
                 else -> SettingsScreen(
                     settings = settings,
-                    onSettingsChange = onSettingsChange,
+                    onSettingsChange = ::handleSettingsChange,
                     customSources = customSources,
                     onCustomSourcesChange = ::updateCustomSources,
                     keywords = keywords,
@@ -729,9 +832,12 @@ private fun HomeScreen(
     keywords: List<String>,
     followingOnly: Boolean,
     onFollowingChange: (Boolean) -> Unit,
-    downloadedLinks: Set<String>
+    downloadedLinks: Set<String>,
+    refreshProgress: RefreshProgress? = null,
+    hideRead: Boolean = false,
+    onHideReadChange: (Boolean) -> Unit = {}
 ) {
-    val visible = result?.items.orEmpty().filter { item ->
+    val filtered = result?.items.orEmpty().filter { item ->
         val categoryOk = categoryFilter.category == null || item.category == categoryFilter.category
         val sourceOk = sourceFilter == null || item.sourceName == sourceFilter
         val queryOk = query.isBlank() ||
@@ -741,8 +847,16 @@ private fun HomeScreen(
         val followingOk = !followingOnly || matchedKeyword(item, keywords) != null
         categoryOk && sourceOk && queryOk && followingOk
     }
+    // Ocultar lidas só afeta a tela inicial; a aba Lidas mantém o histórico.
+    val visible = if (hideRead) {
+        filtered.filterNot { it.link in readLinks }
+    } else {
+        filtered
+    }
     // Mesma notícia em fontes diferentes vira um card só, com "+N fontes".
-    val groups = remember(visible) { groupSimilarNews(visible) }
+    val groups = remember(visible, readLinks) {
+        groupSimilarNews(visible, readLinks)
+    }
     // Contagem por fonte no filtro, para conferir quantas notícias cada
     // fonte realmente entregou.
     val sourceCounts = remember(result) {
@@ -779,6 +893,13 @@ private fun HomeScreen(
                     label = { Text("★ Seguindo") }
                 )
             }
+            item {
+                FilterChip(
+                    selected = hideRead,
+                    onClick = { onHideReadChange(!hideRead) },
+                    label = { Text("Ocultar lidas") }
+                )
+            }
             items(CategoryFilter.entries) { filter ->
                 FilterChip(
                     selected = categoryFilter == filter,
@@ -811,12 +932,34 @@ private fun HomeScreen(
         }
 
         if (refreshing) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
+            Column(
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
             ) {
-                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                Text("  Atualizando…", style = MaterialTheme.typography.bodySmall)
+                val progress = refreshProgress
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Text(
+                        text = if (progress != null && progress.totalSources > 0) {
+                            "  Atualizando fontes: " +
+                                "${progress.completedSources} de " +
+                                "${progress.totalSources}" +
+                                (progress.lastSourceName?.let { " · $it" } ?: "")
+                        } else {
+                            "  Atualizando…"
+                        },
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                if (progress != null && progress.totalSources > 0) {
+                    Spacer(Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { progress.fraction },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
         }
 
@@ -826,7 +969,17 @@ private fun HomeScreen(
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         CircularProgressIndicator()
                         Spacer(Modifier.height(12.dp))
-                        Text("Varrendo as páginas iniciais…")
+                        Text(
+                            if (refreshProgress != null &&
+                                refreshProgress.totalSources > 0
+                            ) {
+                                "Varrendo as páginas iniciais… " +
+                                    "${refreshProgress.completedSources} de " +
+                                    "${refreshProgress.totalSources} fontes"
+                            } else {
+                                "Varrendo as páginas iniciais…"
+                            }
+                        )
                     }
                 }
             }
@@ -842,7 +995,10 @@ private fun HomeScreen(
             visible.isEmpty() -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (followingOnly && keywords.isEmpty()) {
+                        text = if (hideRead && filtered.isNotEmpty()) {
+                            "Nenhuma notícia não lida neste filtro. " +
+                                "Desative \"Ocultar lidas\" para ver as já lidas."
+                        } else if (followingOnly && keywords.isEmpty()) {
                             "Você ainda não segue nenhuma palavra. " +
                                 "Adicione em Configurações, em Palavras seguidas."
                         } else if (query.isNotBlank()) {
@@ -862,7 +1018,11 @@ private fun HomeScreen(
                     contentPadding = PaddingValues(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    val warning = result?.failureWarning()
+                    val warning = if (refreshing) {
+                        null
+                    } else {
+                        result?.failureWarning()
+                    }
                     if (!warning.isNullOrBlank()) {
                         item {
                             Card(
@@ -1217,6 +1377,19 @@ private fun SettingsScreen(
 ) {
     var newKeyword by remember { mutableStateOf("") }
     var keywordError by remember { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
+    var alertPermissionError by remember { mutableStateOf<String?>(null) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            alertPermissionError = null
+            onSettingsChange(settings.copy(keywordAlertsEnabled = true))
+        } else {
+            alertPermissionError =
+                "Sem a permissão de notificações, os alertas não podem avisar."
+        }
+    }
     var newSourceName by remember { mutableStateOf("") }
     var newSourceUrl by remember { mutableStateOf("") }
     var sourceError by remember { mutableStateOf<String?>(null) }
@@ -1388,6 +1561,82 @@ private fun SettingsScreen(
                 "Toque numa palavra para deixar de seguir.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Alertas de palavras seguidas",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    text = "Uma notificação quando aparecer notícia nova com " +
+                        "uma palavra seguida. Desligado por padrão.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = settings.keywordAlertsEnabled,
+                onCheckedChange = { enabled ->
+                    when {
+                        !enabled -> {
+                            alertPermissionError = null
+                            onSettingsChange(
+                                settings.copy(keywordAlertsEnabled = false)
+                            )
+                        }
+                        canPostNotifications(context) -> {
+                            alertPermissionError = null
+                            onSettingsChange(
+                                settings.copy(keywordAlertsEnabled = true)
+                            )
+                        }
+                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                            notificationPermissionLauncher.launch(
+                                Manifest.permission.POST_NOTIFICATIONS
+                            )
+                        else -> onSettingsChange(
+                            settings.copy(keywordAlertsEnabled = true)
+                        )
+                    }
+                }
+            )
+        }
+        if (alertPermissionError != null) {
+            Text(
+                alertPermissionError!!,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+
+        HorizontalDivider()
+        SettingsSectionTitle("Lista inicial")
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Ocultar notícias já lidas",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    text = "Some da tela inicial, mas continua na aba Lidas.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = settings.hideReadOnHome,
+                onCheckedChange = { hide ->
+                    onSettingsChange(settings.copy(hideReadOnHome = hide))
+                }
             )
         }
 

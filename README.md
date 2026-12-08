@@ -161,7 +161,12 @@ Observações sobre as fontes novas:
 - Filtro por categoria (Geral, Esportes, Brasil, Mundo, Tecnologia, Jogos)
   e por fonte, com a contagem de notícias de cada fonte no próprio filtro.
 - Busca por texto no título, resumo e fonte.
-- Atualização manual (botão no topo) e requisições espaçadas entre fontes.
+- Atualização manual (botão no topo) com até 4 fontes buscadas em
+  paralelo (homepage e complementos de cada portal continuam em
+  sequência e espaçados), progresso "X de Y fontes" na tela e lista
+  progressiva: conforme cada fonte responde, as notícias dela já entram
+  na lista mescladas ao cache, sem esperar as demais. Uma atualização
+  por vez; toques repetidos não duplicam buscas.
 - Cache persistente do feed no aparelho: ao abrir, as últimas manchetes
   aparecem imediatamente e a varredura só roda de novo se o cache tiver
   mais de 20 minutos, se atualizar manualmente ou se as fontes mudarem.
@@ -209,14 +214,26 @@ Observações sobre as fontes novas:
   externa), gerado dos parágrafos extraídos e recalculado sobre o texto
   exibido — funciona também no texto traduzido. Textos curtos não mostram
   resumo redundante. O leitor também mostra o tempo estimado de leitura.
-- **Agrupamento da mesma notícia**: manchetes muito parecidas de fontes
-  diferentes (título normalizado, similaridade de palavras e janela de
-  36h) viram um card só com selo "+N fontes"; expandindo, dá para
-  escolher qual fonte abrir. Lidas e ler mais tarde continuam por URL.
+- **Agrupamento da mesma notícia**: a mesma notícia em fontes
+  diferentes vira um card só com selo "+N fontes", mesmo com títulos
+  reescritos — o critério combina palavras relevantes, nomes próprios e
+  números em comum, resumo parecido e janela de 36h, e números
+  conflitantes (placar/valor diferente) bloqueiam o agrupamento.
+  Expandindo, dá para escolher qual fonte abrir; o card principal
+  prefere uma fonte ainda não lida. Duplicadas quase iguais dentro da
+  mesma fonte são escondidas. Lidas e ler mais tarde continuam por URL.
 - **Palavras seguidas**: em Configurações, seguir palavras/frases;
   notícias que casam no título ou resumo (ignorando acentos) ganham
-  destaque visual, selo com a palavra e filtro rápido "★ Seguindo" no
-  Início. Sem notificações.
+- **Ocultar lidas**: opção persistente (chip "Ocultar lidas" no Início
+  e interruptor em Configurações) para esconder notícias já lidas da
+  tela inicial sem apagar o histórico da aba Lidas.
+- **Alertas de palavras seguidas** (opcional, desligado por padrão):
+  em Configurações, junto das palavras seguidas. Quando uma atualização
+  traz notícia nova que casa com uma palavra seguida, chega uma única
+  notificação agregada; tocar abre o app no filtro ★ Seguindo. A
+  permissão de notificações (Android 13+) só é pedida ao ativar, e o
+  feed existente ao ativar é marcado como já visto para não notificar
+  o passado.
 - **Ler mais tarde offline**: ao salvar, o artigo extraído completo
   (blocos e metadados; imagem por URL/cache) é baixado e guardado no
   aparelho (até 50 artigos, com limite de tamanho), com selo "baixado"
@@ -279,6 +296,7 @@ app/src/main/java/com/abelcrvg/noticiashoje/
     ├── ArticleTranslator.kt # tradução ML Kit no aparelho + detecção de inglês
     ├── ArticleSummary.kt    # resumo extrativo local + tempo de leitura
     ├── NewsGrouping.kt      # agrupamento entre fontes + palavras seguidas
+    ├── KeywordAlerts.kt     # notificação agregada de palavras seguidas
     ├── NetworkErrors.kt     # classificação de erros de rede em pt-BR
     ├── ImageSelection.kt    # foto certa: anti-recomendadas/repetidas
     ├── Stores.kt            # configurações, fontes personalizadas, cache,

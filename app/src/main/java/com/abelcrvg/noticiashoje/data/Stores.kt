@@ -233,7 +233,7 @@ internal fun newsItemFromJson(obj: JSONObject): NewsItem? {
         category = runCatching { Category.valueOf(obj.optString("category")) }
             .getOrDefault(Category.GERAL),
         summary = obj.optString("summary"),
-        imageUrl = obj.optString("image").takeIf { it.isNotBlank() },
+        imageUrl = normalizeImageUrl(obj.optString("image"), link),
         // Cache/listas de versões antigas não têm provenance: a data
         // salva podia vir da URL, de dateModified ou de associação
         // errada, então é descartada em vez de exibida.
@@ -358,9 +358,10 @@ class FeedCacheStore(context: Context) {
         const val MAX_ITEMS_PER_SOURCE = 80
         /** Mínimo retido por fonte antes de preencher o restante do teto. */
         const val MIN_ITEMS_PER_SOURCE = 50
-        // v5 força uma nova varredura após os complementos múltiplos de
-        // quantidade por fonte, sem apagar itens salvos para offline.
-        private const val SCHEMA_VERSION = 5
+        // v6 força uma nova varredura após a normalização de imagens
+        // (URL relativa/http/placeholder do cache antigo), sem apagar
+        // itens salvos para offline.
+        private const val SCHEMA_VERSION = 6
         private const val KEY = "feed"
     }
 }
@@ -502,7 +503,7 @@ private fun inlineSpansFromJson(array: JSONArray?, textLength: Int): List<Inline
 
 internal fun articleContentFromJson(obj: JSONObject): ArticleContent {
     val blocksJson = obj.optJSONArray("blocks") ?: JSONArray()
-    val blocks = List(blocksJson.length()) { i ->
+    val blocks = List(blocksJson.length()) { i -> i }.mapNotNull { i ->
         val b = blocksJson.getJSONObject(i)
         when (b.optString("type")) {
             "h" -> {
@@ -536,10 +537,15 @@ internal fun articleContentFromJson(obj: JSONObject): ArticleContent {
                     }
                 )
             }
-            "img" -> ArticleBlock.Image(
-                url = b.optString("url"),
-                caption = b.optString("caption").takeIf { it.isNotBlank() }
-            )
+            "img" -> normalizeImageUrl(
+                b.optString("url"),
+                obj.optString("originalUrl")
+            )?.let { url ->
+                ArticleBlock.Image(
+                    url = url,
+                    caption = b.optString("caption").takeIf { it.isNotBlank() }
+                )
+            }
             else -> {
                 val text = b.optString("text")
                 ArticleBlock.Paragraph(
@@ -558,7 +564,10 @@ internal fun articleContentFromJson(obj: JSONObject): ArticleContent {
             .takeIf { it > 0 && obj.optBoolean("publishedAtVerified", false) },
         publishedAtVerified = obj.optBoolean("publishedAtVerified", false) &&
             obj.optLong("publishedAt", 0L) > 0,
-        imageUrl = obj.optString("image").takeIf { it.isNotBlank() },
+        imageUrl = normalizeImageUrl(
+            obj.optString("image"),
+            obj.optString("originalUrl")
+        ),
         imageCaption = obj.optString("imageCaption").takeIf { it.isNotBlank() },
         blocks = blocks,
         originalUrl = obj.optString("originalUrl"),
@@ -773,6 +782,35 @@ class PositionStore(context: Context) {
     private val prefs =
         context.applicationContext.getSharedPreferences("posicoes", Context.MODE_PRIVATE)
 
+    /**
+     * Frações do leitor em memória: salvar a cada 1% lido não pode reler e
+     * reparsear o JSON inteiro na thread principal durante a rolagem.
+     * Quem chama grava fora da thread principal; aqui só serializa o mapa
+     * já carregado.
+     */
+    private var readerFractions: MutableMap<String, Pair<Float, Long>>? = null
+
+    @Synchronized
+    private fun loadReaderFractions(): MutableMap<String, Pair<Float, Long>> {
+        readerFractions?.let { return it }
+        val loaded = mutableMapOf<String, Pair<Float, Long>>()
+        runCatching {
+            val raw = prefs.getString(KEY_READER, null)
+            if (!raw.isNullOrBlank()) {
+                val root = JSONObject(raw)
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val key = keys.next()
+                    val entry = root.optJSONObject(key) ?: continue
+                    loaded[key] = entry.optDouble("fraction", 0.0).toFloat()
+                        .coerceIn(0f, 1f) to entry.optLong("savedAt", 0L)
+                }
+            }
+        }
+        readerFractions = loaded
+        return loaded
+    }
+
     /** Índice e deslocamento do primeiro item visível da lista principal. */
     fun loadFeedPosition(): Pair<Int, Int> =
         prefs.getInt(KEY_FEED_INDEX, 0) to prefs.getInt(KEY_FEED_OFFSET, 0)
@@ -785,28 +823,28 @@ class PositionStore(context: Context) {
     }
 
     /** Fração lida do artigo (0..1), para restaurar mesmo com outra fonte. */
-    fun loadReaderFraction(link: String): Float {
-        val raw = prefs.getString(KEY_READER, null) ?: return 0f
-        return runCatching {
-            JSONObject(raw).optJSONObject(link)?.optDouble("fraction", 0.0)?.toFloat() ?: 0f
-        }.getOrDefault(0f).coerceIn(0f, 1f)
-    }
+    fun loadReaderFraction(link: String): Float =
+        loadReaderFractions()[link]?.first ?: 0f
 
+    @Synchronized
     fun saveReaderFraction(link: String, fraction: Float) {
         runCatching {
-            val root = prefs.getString(KEY_READER, null)?.let { JSONObject(it) }
-                ?: JSONObject()
-            root.put(
-                link,
-                JSONObject()
-                    .put("fraction", fraction.coerceIn(0f, 1f).toDouble())
-                    .put("savedAt", System.currentTimeMillis())
-            )
-            val keys = root.keys().asSequence().toList()
-            if (keys.size > MAX_READER_ENTRIES) {
-                keys.sortedBy { root.optJSONObject(it)?.optLong("savedAt", 0L) ?: 0L }
-                    .take(keys.size - MAX_READER_ENTRIES)
-                    .forEach { root.remove(it) }
+            val fractions = loadReaderFractions()
+            fractions[link] = fraction.coerceIn(0f, 1f) to
+                System.currentTimeMillis()
+            if (fractions.size > MAX_READER_ENTRIES) {
+                fractions.entries.sortedBy { it.value.second }
+                    .take(fractions.size - MAX_READER_ENTRIES)
+                    .forEach { fractions.remove(it.key) }
+            }
+            val root = JSONObject()
+            for ((key, value) in fractions) {
+                root.put(
+                    key,
+                    JSONObject()
+                        .put("fraction", value.first.toDouble())
+                        .put("savedAt", value.second)
+                )
             }
             prefs.edit().putString(KEY_READER, root.toString()).apply()
         }

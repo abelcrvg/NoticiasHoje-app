@@ -44,14 +44,18 @@ fun buildDailyBriefing(
     readLinks: Set<String> = emptySet(),
     hideRead: Boolean = false,
     maxEntries: Int = 10,
-    nowMillis: Long = System.currentTimeMillis()
+    nowMillis: Long = System.currentTimeMillis(),
+    // Grupos já calculados pela tela (mesmo feed): reagrupar aqui dobrava
+    // o custo do agrupamento a cada atualização.
+    precomputedGroups: List<NewsGroup>? = null
 ): List<BriefingEntry> {
     if (items.isEmpty() || maxEntries <= 0) return emptyList()
-    val candidates = groupSimilarNews(items, readLinks)
+    val keywordMatcher = KeywordMatcher(keywords)
+    val candidates = (precomputedGroups ?: groupSimilarNews(items, readLinks))
         .filter { group -> !hideRead || group.primary.link !in readLinks }
         .map { group ->
             val keyword = group.all.firstNotNullOfOrNull {
-                matchedKeyword(it, keywords)
+                keywordMatcher.match(it)
             }
             ScoredGroup(
                 group = group,

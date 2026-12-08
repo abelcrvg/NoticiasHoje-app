@@ -163,7 +163,10 @@ Observações sobre as fontes novas:
   é verificável pelo card ou pelos metadados da matéria (tempo relativo
   nas primeiras 24h; depois, data/hora no fuso do aparelho).
 - Filtro por categoria (Geral, Esportes, Brasil, Mundo, Tecnologia, Jogos)
-  e por fonte, com a contagem de notícias de cada fonte no próprio filtro.
+  e por fonte. O filtro de fontes fica **recolhido** num chip compacto
+  ("Fontes: Todas" ou "Fonte: G1", na cor da fonte) que expande um menu
+  com Todas + cada fonte, cor e contagem; selecionar fecha o menu.
+  Categoria, período e toggles ficam numa única faixa rolável.
 - **Briefing do dia** no topo do Início (sem busca/filtros ativos):
   cerca de 10 notícias mais importantes do feed atual, agrupadas por
   editoria (Brasil, Geral, Mundo, Esportes, Tecnologia e Jogos).
@@ -191,11 +194,11 @@ Observações sobre as fontes novas:
   para a cor não lavar até cinza nos temas claro/escuro e paletas.
   Notícia lida usa a mesma cor esmaecida e fonte personalizada usa a
   cor primária do app.
-- Atualização manual (botão no topo) com até 4 fontes buscadas em
+- Atualização manual (botão no topo) com até 3 fontes buscadas em
   paralelo (homepage e complementos de cada portal continuam em
   sequência e espaçados), progresso "X de Y fontes" na tela e lista
-  progressiva: conforme cada fonte responde, as notícias dela já entram
-  na lista mescladas ao cache, sem esperar as demais. Uma atualização
+  progressiva em lotes espaçados mesclados ao cache, sem esperar as
+  demais nem reagrupar a lista inteira a cada fonte. Uma atualização
   por vez; toques repetidos não duplicam buscas.
 - Cache persistente do feed no aparelho: ao abrir, as últimas manchetes
   aparecem imediatamente e a varredura só roda de novo se o cache tiver
@@ -306,6 +309,27 @@ Observações sobre as fontes novas:
   outra manchete são rejeitadas; a mesma foto repetida em várias manchetes
   é limpa dos cards. Sem confiança, melhor sem imagem do que com foto
   errada.
+- **Imagens que aparecem**: URL relativa/protocol-relative, entidades,
+  barras escapadas e `http` (bloqueado pelo Android) são normalizados;
+  `srcset`/`data-srcset` de `<img>` e `<picture><source>` escolhem a
+  melhor candidata para a largura do card/leitor (parser que não quebra
+  URL de CDN com vírgulas), atributos preguiçosos (`data-src` etc.) vêm
+  antes do `src` placeholder, e logo/avatar/placeholder/miniatura/SVG
+  são descartados. O Coil é configurado com cache de memória/disco,
+  timeouts, User-Agent/Accept e Referer da matéria, decodificando no
+  tamanho-alvo do card (900px) ou do leitor (1200px) em vez do tamanho
+  original gigante. Placeholder discreto na proporção final; se a foto
+  falhar, a área some em vez de deixar espaço quebrado. No leitor, a
+  proporção real da foto é respeitada (com limites) para não cortar
+  demais.
+- **Performance**: filtro, busca, agrupamento, briefing e contagens do
+  feed (até ~960 itens) rodam em background, com termos/palavras
+  pré-normalizados, agrupamento/deduplicação por índice invertido de
+  tokens e briefing reusando os grupos da lista. A lista compõe em lotes
+  ao rolar (todos os itens continuam acessíveis), o leitor é uma
+  LazyColumn de blocos com barra de progresso isolada, cache/listas/
+  posições são lidos e gravados fora da thread principal e a posição de
+  rolagem só é salva quando a rolagem assenta.
 
 ## Limites e cuidados
 

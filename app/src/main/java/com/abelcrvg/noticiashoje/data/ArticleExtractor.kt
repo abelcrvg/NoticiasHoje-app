@@ -66,6 +66,11 @@ class ArticleRepository(
         }
         val content = filterRepeatedInternalImages(item, extractor.fetch(item))
         cache[item.link] = Cached(content, System.currentTimeMillis())
+        // Cache em memória limitado: guardar toda matéria aberta na sessão
+        // segurava texto/imagens e piorava o travamento com o uso.
+        while (cache.size > MAX_CACHED_ARTICLES) {
+            cache.remove(cache.keys.first())
+        }
         return content
     }
 
@@ -81,7 +86,12 @@ class ArticleRepository(
         }
         filteredBlocks.filterIsInstance<ArticleBlock.Image>().forEach { block ->
             normalizedImageKey(block.url)?.let { key ->
-                if (key !in internalImageOwners) internalImageOwners[key] = item.link
+                if (key !in internalImageOwners) {
+                internalImageOwners[key] = item.link
+                while (internalImageOwners.size > 500) {
+                    internalImageOwners.remove(internalImageOwners.keys.first())
+                }
+            }
             }
         }
         return if (filteredBlocks == content.blocks) {
@@ -93,6 +103,7 @@ class ArticleRepository(
 
     private companion object {
         const val CACHE_TTL_MILLIS = 30 * 60 * 1000L
+        const val MAX_CACHED_ARTICLES = 24
     }
 }
 
@@ -118,13 +129,13 @@ class ArticleExtractor {
     /** Uma nova tentativa curta só para falha transitória de conexão/DNS/timeout. */
     private suspend fun fetchHtmlWithRetry(url: String): String {
         return try {
-            httpGet(url, "text/html,application/xhtml+xml")
+            httpGet(url, "text/html,application/xhtml+xml", maxBytes = MAX_ARTICLE_BYTES)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!e.toSourceFailure().retryable) throw e
             delay(1_100L)
-            httpGet(url, "text/html,application/xhtml+xml")
+            httpGet(url, "text/html,application/xhtml+xml", maxBytes = MAX_ARTICLE_BYTES)
         }
     }
 
@@ -175,7 +186,7 @@ class ArticleExtractor {
             meta.imageUrl to meta.imageAlt,
             item.imageUrl to null
         ).mapNotNull { (rawUrl, alt) ->
-            resolveUrl(item.link, rawUrl)?.let { resolved -> resolved to alt }
+            normalizeImageUrl(rawUrl, item.link)?.let { resolved -> resolved to alt }
         }
         val selectedImage = imageCandidates.firstOrNull { (candidate, alt) ->
             isUsableImageUrl(candidate) &&
@@ -183,7 +194,7 @@ class ArticleExtractor {
                 !imageAltLooksLikeOtherHeadline(alt, title)
         }
         val imageUrl = selectedImage?.first
-        val metaImageUrl = resolveUrl(item.link, meta.imageUrl)
+        val metaImageUrl = normalizeImageUrl(meta.imageUrl, item.link)
         val imageCaption = meta.imageCaption
             ?.takeIf {
                 imageUrl != null &&
@@ -274,7 +285,7 @@ class ArticleExtractor {
                 .ifBlank { best.optString("alternativeHeadline") }
                 .takeIf { it.isNotBlank() },
             bodyText = best.optString("articleBody"),
-            imageUrl = imageFromJson(best),
+            imageUrl = imageFromJson(best, item.link),
             imageAlt = imageAltFromJson(best),
             author = authorFromJson(best.opt("author")),
             // Sem casamento de URL/título, o objeto pode ser de uma
@@ -365,21 +376,31 @@ class ArticleExtractor {
         else -> null
     }
 
-    private fun imageFromJson(node: JSONObject): String? {
-        for (key in listOf("image", "thumbnailUrl", "thumbnail", "imageUrl")) {
-            when (val value = node.opt(key)) {
-                is String -> if (value.isNotBlank()) return value
-                is JSONObject -> value.optString("url").takeIf { it.isNotBlank() }?.let { return it }
-                is JSONArray -> for (i in 0 until value.length()) {
-                    when (val entry = value.opt(i)) {
-                        is String -> if (entry.isNotBlank()) return entry
-                        is JSONObject -> entry.optString("url")
-                            .takeIf { it.isNotBlank() }?.let { return it }
+    private fun imageFromJson(node: JSONObject, baseUrl: String): String? {
+        val candidates = mutableListOf<Pair<String?, Int?>>()
+        fun collect(value: Any?) {
+            when (value) {
+                is String -> candidates += value to null
+                is JSONObject -> {
+                    val width = listOf("width", "imageWidth")
+                        .firstNotNullOfOrNull { key ->
+                            value.optString(key).toIntOrNull()
+                                ?: value.optInt(key, 0).takeIf { it > 0 }
+                        }
+                    for (key in listOf("url", "contentUrl", "thumbnailUrl", "src")) {
+                        value.optString(key).takeIf { it.isNotBlank() }
+                            ?.let { candidates += it to width }
                     }
+                }
+                is JSONArray -> for (i in 0 until value.length()) {
+                    collect(value.opt(i))
                 }
             }
         }
-        return null
+        for (key in listOf("image", "thumbnailUrl", "thumbnail", "imageUrl")) {
+            collect(node.opt(key))
+        }
+        return chooseBestImageUrl(candidates, baseUrl, targetWidth = 1200)
     }
 
     /**
@@ -508,9 +529,9 @@ class ArticleExtractor {
     private fun extractMeta(doc: Document, item: NewsItem): MetaArticle {
         fun meta(vararg keys: String): String? {
             for (key in keys) {
-                val value = doc.selectFirst("meta[property=$key]")?.attr("content")
-                    ?: doc.selectFirst("meta[name=$key]")?.attr("content")
-                    ?: doc.selectFirst("meta[itemprop=$key]")?.attr("content")
+                val value = doc.selectFirst("meta[property=\"$key\"]")?.attr("content")
+                    ?: doc.selectFirst("meta[name=\"$key\"]")?.attr("content")
+                    ?: doc.selectFirst("meta[itemprop=\"$key\"]")?.attr("content")
                 if (!value.isNullOrBlank()) return Parser.unescapeEntities(value.trim(), false)
             }
             return null
@@ -523,7 +544,10 @@ class ArticleExtractor {
                     "[class*=subtitle], [class*=subheadline], [class*=standfirst], .dek, " +
                         "[data-component=standfirst]"
                 )?.text()?.trim()?.takeIf { it.length >= 20 },
-            imageUrl = meta("og:image", "twitter:image", "twitter:image:src"),
+            imageUrl = meta(
+                "og:image:secure_url", "og:image:url", "og:image",
+                "twitter:image", "twitter:image:src", "image"
+            ),
             imageAlt = meta("og:image:alt", "twitter:image:alt"),
             // Legenda só do alt estruturado da própria imagem principal;
             // a primeira figura da página pode ser de recomendadas.
@@ -729,32 +753,38 @@ class ArticleExtractor {
     private fun imageUrlFromElement(img: Element, baseUri: String): String? {
         val context = (img.className() + " " + img.id() + " " + img.attr("alt")).lowercase()
         if (AUTHOR_IMAGE_TERMS.any { it in context }) return null
-        val srcset = img.attr("srcset").ifBlank { img.attr("data-srcset") }
-        val fromSrcset = srcset.split(",")
-            .mapNotNull { candidate ->
-                val parts = candidate.trim().split(Regex("\\s+"))
-                val width = parts.lastOrNull()?.removeSuffix("w")?.toIntOrNull() ?: 0
-                parts.firstOrNull()?.takeIf { it.isNotBlank() }?.let { width to it }
-            }
-            .maxByOrNull { it.first }?.second
-        val raw = fromSrcset
-            ?: listOf("data-src", "data-lazy-src", "data-original", "src")
-                .firstNotNullOfOrNull { img.attr(it).takeIf { value -> value.isNotBlank() } }
-            ?: return null
-        return resolveUrl(baseUri, raw)?.takeIf { isUsableImageUrl(it) }
-    }
-
-    /** Filtro simples de imagens decorativas/autor/logo (referência: newsrss). */
-    private fun isUsableImageUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        if (!lower.startsWith("http")) return false
-        if (IMAGE_NOISE.any { it in lower }) return false
-        Regex("(?:^|[^0-9])([0-9]{2,4})x([0-9]{2,4})(?:[^0-9]|$)").find(lower)?.let { match ->
-            val width = match.groupValues[1].toIntOrNull() ?: return false
-            val height = match.groupValues[2].toIntOrNull() ?: return false
-            if (width < 240 || height < 120) return false
+        val declaredWidth = img.attr("width").toIntOrNull()
+        val declaredHeight = img.attr("height").toIntOrNull()
+        if ((declaredWidth != null && declaredWidth in 1 until 240) ||
+            (declaredHeight != null && declaredHeight in 1 until 120)
+        ) {
+            return null
         }
-        return true
+        // <picture><source srcset> costuma trazer a versão boa; o <img>
+        // pode estar com placeholder preguiçoso no src.
+        val pictureSources = img.parent()
+            ?.takeIf { it.tagName().equals("picture", ignoreCase = true) }
+            ?.select("source")
+            .orEmpty()
+        val srcsets = (listOf(img) + pictureSources).flatMap { element ->
+            listOf("data-srcset", "srcset").mapNotNull { attr ->
+                element.attr(attr).takeIf { it.isNotBlank() }
+            }
+        }
+        if (srcsets.isNotEmpty()) {
+            bestImageFromSrcset(
+                srcsets.joinToString(", "),
+                baseUri,
+                targetWidth = 1200
+            )?.let { return it }
+        }
+        for (attr in listOf(
+            "data-src", "data-lazy-src", "data-original", "data-image",
+            "data-img", "data-url", "data-thumb", "data-thumbnail", "src"
+        )) {
+            normalizeImageUrl(img.attr(attr), baseUri)?.let { return it }
+        }
+        return null
     }
 
     private fun linkTextLength(container: Element): Int =
@@ -1444,6 +1474,7 @@ class ArticleExtractor {
 
     private companion object {
         const val MIN_BODY_CHARS = 280
+        const val MAX_ARTICLE_BYTES = 8 * 1024 * 1024
         const val MIN_PARAGRAPH_CHARS = 40
 
         val HTML_TAG_REGEX = Regex(
@@ -1600,11 +1631,6 @@ class ArticleExtractor {
             "colunista", "headshot", "portrait", "retrato", "profile", "perfil"
         )
 
-        val IMAGE_NOISE = AUTHOR_IMAGE_TERMS + listOf(
-            "logo", "icon", "sprite", "pixel", "tracking", "placeholder",
-            "favicon", "1x1", "transparent", "whatsapp", "qrcode", "qr-code",
-            "share-icon", "social-share"
-        )
 
         val RESTRICTED_MARKERS = listOf(
             "conteúdo exclusivo para assinantes",

@@ -39,7 +39,12 @@ class NewsRepository(context: Context) {
     private var memorySignature: String = ""
     private var memoryForceRefresh: Boolean = false
 
-    /** Último feed salvo no aparelho, para exibição imediata ao abrir. */
+    /**
+     * Último feed salvo no aparelho, para exibição imediata ao abrir.
+     * Parsear até 960 itens de JSON é trabalho de background: quem chama
+     * deve estar fora da thread principal.
+     */
+    @Synchronized
     fun cachedResult(): NewsResult? {
         memoryCache?.let { return it }
         val cached = cacheStore.load() ?: return null
@@ -73,7 +78,7 @@ class NewsRepository(context: Context) {
     ): NewsResult {
         val signature = sourcesSignature(sources)
         val now = System.currentTimeMillis()
-        val cached = cachedResult()
+        val cached = withContext(Dispatchers.IO) { cachedResult() }
         if (!forceRefresh && cached != null &&
             signature == memorySignature &&
             !memoryForceRefresh &&
@@ -84,6 +89,8 @@ class NewsRepository(context: Context) {
         }
 
         onProgress(RefreshProgress(0, sources.size))
+        var lastPartialAtMillis = 0L
+        var lastPartialCompleted = 0
         val outcomes = fetchAllSources(sources) { completed, outcome, partialOutcomes ->
             onProgress(
                 RefreshProgress(
@@ -92,10 +99,20 @@ class NewsRepository(context: Context) {
                     lastSourceName = outcome.sourceName
                 )
             )
-            if (completed < sources.size) {
-                // Lista progressiva: o que já respondeu entra na tela
-                // mesclado ao cache, sem salvar cache parcial nem
-                // enriquecer datas ainda (isso fica para o final).
+            val nowPartial = System.currentTimeMillis()
+            val shouldPublishPartial = completed < sources.size &&
+                completed >= MIN_SOURCES_FOR_PARTIAL &&
+                (lastPartialCompleted == 0 ||
+                    nowPartial - lastPartialAtMillis >= PARTIAL_MIN_INTERVAL_MILLIS ||
+                    completed - lastPartialCompleted >= PARTIAL_MIN_NEW_SOURCES)
+            if (shouldPublishPartial) {
+                lastPartialAtMillis = nowPartial
+                lastPartialCompleted = completed
+                // Lista progressiva limitada: publicar a cada fonte fazia
+                // mesclar/ordenar/reagrupar ~960 itens e recompor a lista
+                // inteira 12 vezes por atualização, travando a rolagem.
+                // Agora entra em lotes espaçados; o resultado final é o
+                // retorno de load(), sempre completo.
                 onPartialResult(
                     withContext(Dispatchers.Default) {
                         buildResult(
@@ -441,7 +458,8 @@ class NewsRepository(context: Context) {
                 other.summary.length > preferred.summary.length + 40 -> other.summary
                 else -> preferred.summary
             },
-            imageUrl = preferred.imageUrl ?: other.imageUrl,
+            imageUrl = normalizeImageUrl(preferred.imageUrl, preferred.link)
+                ?: normalizeImageUrl(other.imageUrl, other.link),
             publishedAtMillis = verifiedDate,
             publishedAtVerified = verifiedDate != null,
             firstSeenAtMillis = firstSeen
@@ -479,18 +497,33 @@ class NewsRepository(context: Context) {
             )
             .toMutableList()
 
+        // Sem removeAt em lista grande (deslocava ~960 itens por escolha):
+        // marca usados e avança o cursor da cabeça.
         val arranged = ArrayList<NewsItem>(ranked.size)
+        val used = BooleanArray(ranked.size)
+        var head = 0
         var lastSource: String? = null
         var streak = 0
-        while (ranked.isNotEmpty()) {
-            var pick = 0
+        while (arranged.size < ranked.size) {
+            while (head < ranked.size && used[head]) head++
+            if (head >= ranked.size) break
+            var pick = head
             if (streak >= MAX_CONSECUTIVE_SAME_SOURCE) {
-                val alternative = ranked
-                    .take(MAX_STREAK_LOOKAHEAD)
-                    .indexOfFirst { it.item.sourceName != lastSource }
-                if (alternative > 0) pick = alternative
+                var scanned = 0
+                var index = head
+                while (index < ranked.size && scanned < MAX_STREAK_LOOKAHEAD) {
+                    if (!used[index]) {
+                        scanned++
+                        if (ranked[index].item.sourceName != lastSource) {
+                            pick = index
+                            break
+                        }
+                    }
+                    index++
+                }
             }
-            val chosen = ranked.removeAt(pick).item
+            used[pick] = true
+            val chosen = ranked[pick].item
             streak = if (chosen.sourceName == lastSource) streak + 1 else 1
             lastSource = chosen.sourceName
             arranged += chosen
@@ -756,9 +789,12 @@ class NewsRepository(context: Context) {
         const val CACHE_TTL_MILLIS = 20 * 60 * 1000L
         private const val REQUEST_SPACING_MILLIS = 450L
         /** Fontes buscadas ao mesmo tempo (complementos seguem em sequência). */
-        private const val MAX_PARALLEL_SOURCES = 4
-        private const val START_STAGGER_MILLIS = 150L
-        private const val MAX_PARALLEL_ENRICH = 3
+        private const val MAX_PARALLEL_SOURCES = 3
+        private const val START_STAGGER_MILLIS = 200L
+        private const val MIN_SOURCES_FOR_PARTIAL = 2
+        private const val PARTIAL_MIN_INTERVAL_MILLIS = 1_200L
+        private const val PARTIAL_MIN_NEW_SOURCES = 4
+        private const val MAX_PARALLEL_ENRICH = 2
         private const val SUPPLEMENT_SPACING_MILLIS = 250L
         private const val RETRY_DELAY_MILLIS = 1_100L
         /** Meta de itens únicos por fonte ao complementar a quantidade. */

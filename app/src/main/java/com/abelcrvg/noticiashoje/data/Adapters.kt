@@ -36,7 +36,7 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.5.1 (prototipo Android; leitor nativo com atribuicao da fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.6.0 (prototipo Android; leitor nativo com atribuicao da fonte)"
 
 internal fun httpGet(
     url: String,
@@ -581,6 +581,7 @@ class HomepageAdapter(
         val html = httpGet(
             pageUrl,
             "text/html,application/xhtml+xml",
+            maxBytes = MAX_PAGE_BYTES,
             connectTimeoutMillis = if (origin == NewsOrigin.HOMEPAGE) 10_000 else 6_000,
             readTimeoutMillis = if (origin == NewsOrigin.HOMEPAGE) 12_000 else 8_000
         )
@@ -616,7 +617,8 @@ class HomepageAdapter(
                 }
                 byLink[item.link] = existing.copy(
                     summary = existing.summary.ifBlank { item.summary },
-                    imageUrl = existing.imageUrl ?: item.imageUrl,
+                    imageUrl = normalizeImageUrl(existing.imageUrl, existing.link)
+                        ?: normalizeImageUrl(item.imageUrl, item.link),
                     publishedAtMillis = verifiedDate,
                     publishedAtVerified = verifiedDate != null
                 )
@@ -774,23 +776,30 @@ class HomepageAdapter(
     }
 
     private fun imageFromJson(node: JSONObject): String? {
-        for (key in listOf("image", "thumbnailUrl", "thumbnail", "imageUrl")) {
-            val value = node.opt(key) ?: continue
+        val candidates = mutableListOf<Pair<String?, Int?>>()
+        fun collect(value: Any?) {
             when (value) {
-                is String -> if (value.startsWith("http")) return value
-                is JSONObject -> value.optString("url").takeIf { it.startsWith("http") }?.let { return it }
-                is JSONArray -> {
-                    for (i in 0 until value.length()) {
-                        val entry = value.opt(i)
-                        if (entry is String && entry.startsWith("http")) return entry
-                        if (entry is JSONObject) {
-                            entry.optString("url").takeIf { it.startsWith("http") }?.let { return it }
+                is String -> candidates += value to null
+                is JSONObject -> {
+                    val width = listOf("width", "imageWidth")
+                        .firstNotNullOfOrNull { key ->
+                            value.optString(key).toIntOrNull()
+                                ?: value.optInt(key, 0).takeIf { it > 0 }
                         }
+                    for (key in listOf("url", "contentUrl", "thumbnailUrl", "src")) {
+                        value.optString(key).takeIf { it.isNotBlank() }
+                            ?.let { candidates += it to width }
                     }
+                }
+                is JSONArray -> for (i in 0 until value.length()) {
+                    collect(value.opt(i))
                 }
             }
         }
-        return null
+        for (key in listOf("image", "thumbnailUrl", "thumbnail", "imageUrl")) {
+            collect(node.opt(key))
+        }
+        return chooseBestImageUrl(candidates, pageUrl, targetWidth = 900)
     }
 
     // ---- Cards/links visíveis da homepage ---------------------------------
@@ -815,6 +824,9 @@ class HomepageAdapter(
 
             val imageMatches = imgRegex.findAll(inner).toList()
             val imgAttrs = imageMatches.firstOrNull()?.groupValues?.get(1).orEmpty()
+            val pictureSourceAttrs = Regex(
+                """<source\b([^>]*)>""", RegexOption.IGNORE_CASE
+            ).findAll(inner).map { it.groupValues[1] }.toList()
             val imgAlt = Regex("""alt\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
                 .find(imgAttrs)?.groupValues?.get(1)?.let { stripHtml(it) }.orEmpty()
             val text = stripHtml(inner)
@@ -844,7 +856,7 @@ class HomepageAdapter(
             // Âncora com várias manchetes/imagens é um módulo agregado:
             // a associação foto↔matéria é ambígua, então fica sem foto.
             val ambiguousCard = headings.size > 1 || imageMatches.size > 1
-            val imageUrl = extractImageUrl(imgAttrs)?.takeUnless { candidate ->
+            val imageUrl = extractImageUrl(imgAttrs, pictureSourceAttrs)?.takeUnless { candidate ->
                 ambiguousCard ||
                     isPromotionalImageUrl(candidate) ||
                     imageAltLooksLikeOtherHeadline(imgAlt, title)
@@ -1033,33 +1045,54 @@ class HomepageAdapter(
         return anchor.text().replace(Regex("\\s+"), " ").trim()
     }
 
-    private fun extractImageUrl(imgAttrs: String): String? {
-        for (attr in listOf("data-src", "data-original", "src")) {
-            val value = Regex("""$attr\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-                .find(imgAttrs)?.groupValues?.get(1)
-            if (!value.isNullOrBlank() && !value.startsWith("data:")) {
-                resolve(value)?.takeIf { isUsableCardImage(it) }?.let { return it }
+    /**
+     * Foto do card: srcset/data-srcset do <img> e do <picture><source>
+     * primeiro (melhor candidata para a largura do card), depois atributos
+     * preguiçosos (data-src etc.) e só então o src — que em site com lazy
+     * load costuma ser placeholder transparente. Tudo normalizado/valido:
+     * relativa, protocol-relative e http viram https utilizável; logo,
+     * avatar, placeholder e miniatura são descartados.
+     */
+    private fun extractImageUrl(
+        imgAttrs: String,
+        pictureSourceAttrs: List<String> = emptyList()
+    ): String? {
+        val srcsets = (listOf(imgAttrs) + pictureSourceAttrs).flatMap { attrs ->
+            listOf("data-srcset", "srcset").mapNotNull { attr ->
+                htmlAttrValue(attrs, attr)
             }
         }
-        val srcset = Regex("""srcset\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-            .find(imgAttrs)?.groupValues?.get(1)
-        return srcset?.split(",")?.map { it.trim().substringBefore(" ") }
-            ?.mapNotNull { resolve(it) }
-            ?.firstOrNull { isUsableCardImage(it) }
+        if (srcsets.isNotEmpty()) {
+            bestImageFromSrcset(
+                srcsets.joinToString(", "),
+                pageUrl,
+                targetWidth = 900
+            )?.let { return it }
+        }
+        for (attr in listOf(
+            "data-src", "data-lazy-src", "data-original", "data-image",
+            "data-img", "data-url", "data-thumb", "data-thumbnail", "src"
+        )) {
+            normalizeImageUrl(htmlAttrValue(imgAttrs, attr), pageUrl)
+                ?.let { return it }
+        }
+        return null
     }
 
-    private fun isUsableCardImage(url: String): Boolean {
-        val lower = url.lowercase()
-        return listOf(
-            "logo", "avatar", "icon", "favicon", "sprite", "placeholder",
-            "profile", "author", "tracking", "pixel", "1x1", "transparent"
-        ).none { it in lower }
+    private fun htmlAttrValue(attrs: String, name: String): String? {
+        val match = Regex(
+            """(?:^|\s)${Regex.escape(name)}\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""",
+            RegexOption.IGNORE_CASE
+        ).find(attrs) ?: return null
+        return match.groupValues.drop(1).firstOrNull { it.isNotBlank() }
+            ?.let { decodeEntities(it) }
     }
 
     companion object {
         private const val MIN_TITLE = 18
         private const val MAX_TITLE = 220
         private const val MAX_ITEMS = 80
+        private const val MAX_PAGE_BYTES = 5 * 1024 * 1024
         private val NAV_WORDS = listOf("assine", "entrar", "menu", "veja mais", "leia mais")
     }
 }
@@ -1083,6 +1116,7 @@ class RssFallbackAdapter(
         val xml = httpGet(
             url,
             "application/rss+xml,application/xml,text/xml",
+            maxBytes = MAX_FEED_BYTES,
             connectTimeoutMillis = if (origin == NewsOrigin.FALLBACK) 10_000 else 6_000,
             readTimeoutMillis = if (origin == NewsOrigin.FALLBACK) 12_000 else 8_000
         )
@@ -1102,7 +1136,7 @@ class RssFallbackAdapter(
         var link = ""
         var description = ""
         var pubDate = ""
-        var image: String? = null
+        val imageCandidates = mutableListOf<Pair<String?, Int?>>()
         var currentTag: String? = null
         var position = 0
 
@@ -1114,11 +1148,33 @@ class RssFallbackAdapter(
                     when (currentTag) {
                         "item", "entry" -> {
                             inItem = true
-                            title = ""; link = ""; description = ""; pubDate = ""; image = null
+                            title = ""; link = ""; description = ""; pubDate = ""; imageCandidates.clear()
                         }
-                        "media:thumbnail", "media:content", "enclosure" -> {
-                            if (inItem && image == null) {
-                                image = parser.getAttributeValue(null, "url")
+                        "media:thumbnail", "media:content", "enclosure",
+                        "media:group" -> {
+                            if (inItem) {
+                                val type = parser.getAttributeValue(null, "type")
+                                    .orEmpty().lowercase()
+                                val medium = parser.getAttributeValue(null, "medium")
+                                    .orEmpty().lowercase()
+                                val url = parser.getAttributeValue(null, "url")
+                                val looksImage = type.startsWith("image") ||
+                                    medium == "image" || currentTag == "media:thumbnail" ||
+                                    url?.substringBefore('?')?.lowercase()?.let { path ->
+                                        listOf(".jpg", ".jpeg", ".png", ".webp", ".avif", ".gif")
+                                            .any { path.endsWith(it) }
+                                    } == true
+                                if (looksImage && !url.isNullOrBlank()) {
+                                    imageCandidates += url to
+                                        parser.getAttributeValue(null, "width")
+                                            ?.toIntOrNull()
+                                }
+                            }
+                        }
+                        "itunes:image", "image" -> {
+                            if (inItem) {
+                                parser.getAttributeValue(null, "href")
+                                    ?.let { imageCandidates += it to null }
                             }
                         }
                         "link" -> {
@@ -1134,7 +1190,8 @@ class RssFallbackAdapter(
                         when (currentTag) {
                             "title" -> title += text
                             "link" -> if (link.isBlank()) link += text
-                            "description", "summary" -> description += text
+                            "description", "summary", "content:encoded", "content" ->
+                                description += text
                             "pubdate", "published", "dc:date" -> pubDate += text
                         }
                     }
@@ -1164,13 +1221,29 @@ class RssFallbackAdapter(
                                 assumeSaoPauloTimeZone = config.assumeSaoPauloTimeZone,
                                 allowBareTime = false
                             )
+                            // media:*/enclosure primeiro; se o feed só
+                            // traz a foto dentro do HTML da descrição,
+                            // usa a primeira imagem válida dela. Tudo
+                            // normalizado (relativa/http/miniatura).
+                            val descriptionImages = Regex(
+                                """<img\b[^>]*(?:data-src|src)\s*=\s*["']([^"']+)["']""",
+                                RegexOption.IGNORE_CASE
+                            ).findAll(decodeEntities(description))
+                                .map { it.groupValues[1] to null }
+                                .take(3)
+                                .toList()
+                            val imageUrl = chooseBestImageUrl(
+                                imageCandidates + descriptionImages,
+                                cleanLink,
+                                targetWidth = 900
+)
                             items += NewsItem(
                                 title = cleanTitle,
                                 link = cleanLink,
                                 sourceName = config.name,
                                 category = inferCategory(cleanLink, config.defaultCategory),
                                 summary = stripHtml(description).take(280),
-                                imageUrl = image?.takeUnless { isPromotionalImageUrl(it) },
+                                imageUrl = imageUrl,
                                 publishedAtMillis = publishedAt,
                                 publishedAtVerified = publishedAt != null,
                                 position = position++,
@@ -1189,6 +1262,7 @@ class RssFallbackAdapter(
 
     private companion object {
         const val MAX_RSS_ITEMS = 80
+        const val MAX_FEED_BYTES = 3 * 1024 * 1024
     }
 }
 

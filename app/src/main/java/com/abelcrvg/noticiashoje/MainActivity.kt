@@ -13,6 +13,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -31,14 +32,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -48,6 +50,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DoneAll
@@ -72,6 +75,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
@@ -94,11 +99,13 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -126,10 +133,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.compose.LocalImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import coil.request.ImageRequest
+import coil.size.Precision
+import coil.size.Scale
 import com.abelcrvg.noticiashoje.data.AppSettings
 import com.abelcrvg.noticiashoje.data.ArticleBlock
 import com.abelcrvg.noticiashoje.data.ArticleContent
@@ -145,8 +160,10 @@ import com.abelcrvg.noticiashoje.data.CustomSource
 import com.abelcrvg.noticiashoje.data.CustomSourcesStore
 import com.abelcrvg.noticiashoje.data.EXTRA_OPEN_FOLLOWING
 import com.abelcrvg.noticiashoje.data.InlineTextSpan
+import com.abelcrvg.noticiashoje.data.KeywordMatcher
 import com.abelcrvg.noticiashoje.data.KeywordAlertStore
 import com.abelcrvg.noticiashoje.data.KeywordStore
+import com.abelcrvg.noticiashoje.data.NewsGroup
 import com.abelcrvg.noticiashoje.data.NewsItem
 import com.abelcrvg.noticiashoje.data.NewsRepository
 import com.abelcrvg.noticiashoje.data.NewsResult
@@ -159,6 +176,7 @@ import com.abelcrvg.noticiashoje.data.RefreshProgress
 import com.abelcrvg.noticiashoje.data.SavedStore
 import com.abelcrvg.noticiashoje.data.SearchHistoryStore
 import com.abelcrvg.noticiashoje.data.SearchPeriod
+import com.abelcrvg.noticiashoje.data.SearchPeriodFilter
 import com.abelcrvg.noticiashoje.data.SettingsStore
 import com.abelcrvg.noticiashoje.data.SpeechState
 import com.abelcrvg.noticiashoje.data.ThemeMode
@@ -168,18 +186,25 @@ import com.abelcrvg.noticiashoje.data.canPostNotifications
 import com.abelcrvg.noticiashoje.data.failureWarning
 import com.abelcrvg.noticiashoje.data.groupSimilarNews
 import com.abelcrvg.noticiashoje.data.looksEnglish
-import com.abelcrvg.noticiashoje.data.matchedKeyword
-import com.abelcrvg.noticiashoje.data.matchesSearchPeriod
-import com.abelcrvg.noticiashoje.data.matchesSearchQuery
+import com.abelcrvg.noticiashoje.data.matchesSearchTerms
+import com.abelcrvg.noticiashoje.data.normalizeImageUrl
+import com.abelcrvg.noticiashoje.data.searchTerms
 import com.abelcrvg.noticiashoje.data.normalizeHomepageUrl
 import com.abelcrvg.noticiashoje.data.notifyKeywordMatches
 import com.abelcrvg.noticiashoje.data.sourceBrandColorArgb
 import com.abelcrvg.noticiashoje.data.sourceLinkColorArgb
 import com.abelcrvg.noticiashoje.data.suggestedSourceName
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 import java.text.SimpleDateFormat
+import java.util.concurrent.TimeUnit
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
@@ -204,17 +229,25 @@ class MainActivity : ComponentActivity() {
         val settingsStore = SettingsStore(this)
         setContent {
             var settings by remember { mutableStateOf(settingsStore.load()) }
+            val imageLoader = remember { buildImageLoader(this@MainActivity) }
+            val settingsSaveScope = rememberCoroutineScope()
             NoticiasHojeTheme(settings.themeMode, settings.colorPalette) {
+              CompositionLocalProvider(LocalImageLoader provides imageLoader) {
                 Surface(modifier = Modifier.fillMaxSize()) {
                     NoticiasHojeApp(
                         followingRequest = followingRequest,
                         settings = settings,
                         onSettingsChange = { updated ->
                             settings = updated
-                            settingsStore.save(updated)
+                            // Slider de fonte/voz dispara várias vezes:
+                            // grava fora da thread principal.
+                            settingsSaveScope.launch(Dispatchers.IO) {
+                                settingsStore.save(updated)
+                            }
                         }
                     )
                 }
+              }
             }
         }
     }
@@ -495,6 +528,15 @@ private enum class AppTab(val label: String, val icon: ImageVector) {
     CONFIGURACOES("Configurações", Icons.Filled.Settings)
 }
 
+private data class InitialData(
+    val customSources: List<CustomSource>,
+    val cachedResult: NewsResult?,
+    val saved: List<NewsItem>,
+    val readItems: List<NewsItem>,
+    val keywords: List<String>,
+    val downloadedLinks: Set<String>
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NoticiasHojeApp(
@@ -514,10 +556,13 @@ private fun NoticiasHojeApp(
     val articleRepository = remember { ArticleRepository() }
     val scope = rememberCoroutineScope()
 
-    var customSources by remember { mutableStateOf(customSourcesStore.load()) }
-    // Feed salvo no aparelho aparece imediatamente, sem esperar a varredura.
-    var result by remember { mutableStateOf(repository.cachedResult()) }
-    var loading by remember { mutableStateOf(result == null) }
+    // Estado inicial carregado em background: parsear cache do feed
+    // (até 960 itens), lidas/salvas e artigos offline na primeira
+    // composição travava a abertura do app.
+    var customSources by remember { mutableStateOf<List<CustomSource>>(emptyList()) }
+    var result by remember { mutableStateOf<NewsResult?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var initialDataLoaded by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var refreshProgress by remember { mutableStateOf<RefreshProgress?>(null) }
     var refreshJob by remember { mutableStateOf<Job?>(null) }
@@ -526,51 +571,62 @@ private fun NoticiasHojeApp(
     var onlyUnread by remember { mutableStateOf(false) }
     var categoryFilter by remember { mutableStateOf(CategoryFilter.TODAS) }
     var sourceFilter by remember { mutableStateOf<String?>(null) }
-    var saved by remember { mutableStateOf(savedStore.load()) }
-    var readItems by remember { mutableStateOf(readStore.load()) }
+    var saved by remember { mutableStateOf<List<NewsItem>>(emptyList()) }
+    var readItems by remember { mutableStateOf<List<NewsItem>>(emptyList()) }
     var selected by remember { mutableStateOf<NewsItem?>(null) }
     var tab by remember { mutableStateOf(AppTab.INICIO) }
-    var keywords by remember { mutableStateOf(keywordStore.load()) }
+    var keywords by remember { mutableStateOf<List<String>>(emptyList()) }
     var followingOnly by remember { mutableStateOf(false) }
-    var downloadedLinks by remember { mutableStateOf(offlineStore.downloadedLinks()) }
+    var downloadedLinks by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     // Posição da lista principal restaurada ao reabrir o app.
     val initialFeedPosition = remember { positionStore.loadFeedPosition() }
     val feedListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = initialFeedPosition.first.coerceIn(
-            0, (result?.items?.size ?: 1).minus(1).coerceAtLeast(0)
-        ),
+        initialFirstVisibleItemIndex = initialFeedPosition.first.coerceAtLeast(0),
         initialFirstVisibleItemScrollOffset = initialFeedPosition.second
     )
     LaunchedEffect(feedListState) {
         snapshotFlow {
             feedListState.firstVisibleItemIndex to
                 feedListState.firstVisibleItemScrollOffset
-        }.collect { (index, offset) ->
-            positionStore.saveFeedPosition(index, offset)
+        }.collectLatest { (index, offset) ->
+            // Só grava quando a rolagem assenta; antes era uma escrita de
+            // SharedPreferences a cada pixel rolado.
+            delay(600L)
+            withContext(Dispatchers.IO) {
+                positionStore.saveFeedPosition(index, offset)
+            }
         }
     }
 
-    fun activeSources() = NewsSources.all +
-        customSources.filter { it.enabled }.map { it.toSourceConfig() }
+    val activeSourceConfigs = remember(customSources) {
+        NewsSources.all +
+            customSources.filter { it.enabled }.map { it.toSourceConfig() }
+    }
+    val activeSourceNames = remember(activeSourceConfigs) {
+        activeSourceConfigs.map { it.name }
+    }
 
-    fun checkKeywordAlerts(
+    fun activeSources() = activeSourceConfigs
+
+    suspend fun checkKeywordAlerts(
         updated: NewsResult,
         keywordsSnapshot: List<String>,
         alertsEnabled: Boolean
-    ) {
-        if (!alertsEnabled || keywordsSnapshot.isEmpty()) return
+    ) = withContext(Dispatchers.Default) {
+        if (!alertsEnabled || keywordsSnapshot.isEmpty()) return@withContext
         if (!keywordAlertStore.isInitialized()) {
             // Primeira vez: marca o feed atual como visto, sem notificar
             // notícias que já estavam aí antes dos alertas existirem.
             keywordAlertStore.markSeen(updated.items.map { it.link })
-            return
+            return@withContext
         }
         val seen = keywordAlertStore.seenLinks()
+        val matcher = KeywordMatcher(keywordsSnapshot)
         val matches = updated.items
             .filter { it.link !in seen }
             .mapNotNull { item ->
-                matchedKeyword(item, keywordsSnapshot)?.let { item to it }
+                matcher.match(item)?.let { item to it }
             }
         if (matches.isNotEmpty()) {
             notifyKeywordMatches(context, matches)
@@ -578,7 +634,10 @@ private fun NoticiasHojeApp(
         keywordAlertStore.markSeen(updated.items.map { it.link })
     }
 
-    fun refresh(force: Boolean) {
+    fun refresh(
+        force: Boolean,
+        sourcesOverride: List<com.abelcrvg.noticiashoje.data.SourceConfig>? = null
+    ) {
         // Uma atualização por vez: toques repetidos não duplicam buscas.
         if (refreshJob?.isActive == true) return
         val keywordsSnapshot = keywords
@@ -587,7 +646,7 @@ private fun NoticiasHojeApp(
             if (result == null) loading = true else refreshing = true
             try {
                 val updated = repository.load(
-                    activeSources(),
+                    sourcesOverride ?: activeSources(),
                     forceRefresh = force,
                     onProgress = { progress -> refreshProgress = progress },
                     onPartialResult = { partial ->
@@ -620,14 +679,42 @@ private fun NoticiasHojeApp(
         if (updated.keywordAlertsEnabled && !settings.keywordAlertsEnabled) {
             // Ao ativar, o feed atual vira "já visto": só notícia que
             // aparecer depois disso gera notificação.
-            keywordAlertStore.markSeen(result?.items.orEmpty().map { it.link })
+            val links = result?.items.orEmpty().map { it.link }
+            scope.launch(Dispatchers.IO) {
+                keywordAlertStore.markSeen(links)
+            }
         }
         onSettingsChange(updated)
     }
 
-    // Ao abrir: mostra o cache e só varre de novo se estiver velho
-    // ou se as fontes tiverem mudado (o repositório decide).
-    LaunchedEffect(Unit) { refresh(force = false) }
+    // Ao abrir: carrega cache/listas em background, mostra o cache e só
+    // varre de novo se estiver velho ou se as fontes tiverem mudado
+    // (o repositório decide).
+    LaunchedEffect(Unit) {
+        val loaded = withContext(Dispatchers.IO) {
+            InitialData(
+                customSources = customSourcesStore.load(),
+                cachedResult = repository.cachedResult(),
+                saved = savedStore.load(),
+                readItems = readStore.load(),
+                keywords = keywordStore.load(),
+                downloadedLinks = offlineStore.downloadedLinks()
+            )
+        }
+        customSources = loaded.customSources
+        result = loaded.cachedResult
+        saved = loaded.saved
+        readItems = loaded.readItems
+        keywords = loaded.keywords
+        downloadedLinks = loaded.downloadedLinks
+        initialDataLoaded = true
+        loading = loaded.cachedResult == null
+        refresh(
+            force = false,
+            sourcesOverride = NewsSources.all + loaded.customSources
+                .filter { it.enabled }.map { it.toSourceConfig() }
+        )
+    }
 
     // Toque na notificação de palavra seguida: abre no filtro Seguindo.
     LaunchedEffect(followingRequest) {
@@ -640,23 +727,27 @@ private fun NoticiasHojeApp(
 
     fun updateCustomSources(updated: List<CustomSource>) {
         customSources = updated
-        customSourcesStore.save(updated)
+        scope.launch(Dispatchers.IO) { customSourcesStore.save(updated) }
+        val updatedActive = NewsSources.all + updated
+            .filter { it.enabled }.map { it.toSourceConfig() }
         if (sourceFilter != null &&
-            activeSources().none { it.name == sourceFilter }
+            updatedActive.none { it.name == sourceFilter }
         ) {
             sourceFilter = null
         }
-        refresh(force = true)
+        refresh(force = true, sourcesOverride = updatedActive)
     }
 
-    fun downloadForOffline(item: NewsItem) {
+    fun downloadForOffline(item: NewsItem, savedSnapshot: List<NewsItem>) {
         scope.launch {
             runCatching { articleRepository.load(item) }
                 .onSuccess { content ->
                     // Só guarda se o item continuar salvo.
-                    if (savedStore.load().any { it.link == item.link }) {
-                        offlineStore.save(item.link, content)
-                        downloadedLinks = offlineStore.downloadedLinks()
+                    if (savedSnapshot.any { it.link == item.link }) {
+                        downloadedLinks = withContext(Dispatchers.IO) {
+                            offlineStore.save(item.link, content)
+                            offlineStore.downloadedLinks()
+                        }
                     }
                 }
             // Falha de download não perde o item salvo: ele fica sem o
@@ -666,40 +757,48 @@ private fun NoticiasHojeApp(
 
     fun toggleSaved(item: NewsItem) {
         if (saved.any { it.link == item.link }) {
-            saved = saved.filterNot { it.link == item.link }
-            savedStore.save(saved)
-            offlineStore.remove(item.link)
-            downloadedLinks = offlineStore.downloadedLinks()
+            val updated = saved.filterNot { it.link == item.link }
+            saved = updated
+            scope.launch(Dispatchers.IO) {
+                savedStore.save(updated)
+                offlineStore.remove(item.link)
+                downloadedLinks = offlineStore.downloadedLinks()
+            }
         } else {
-            saved = listOf(item) + saved
-            savedStore.save(saved)
-            downloadForOffline(item)
+            val updated = listOf(item) + saved
+            saved = updated
+            scope.launch(Dispatchers.IO) { savedStore.save(updated) }
+            downloadForOffline(item, updated)
         }
     }
 
     fun onReaderContentLoaded(item: NewsItem, content: ArticleContent) {
         if (saved.any { it.link == item.link } && item.link !in downloadedLinks) {
-            offlineStore.save(item.link, content)
-            downloadedLinks = offlineStore.downloadedLinks()
+            scope.launch(Dispatchers.IO) {
+                offlineStore.save(item.link, content)
+                downloadedLinks = offlineStore.downloadedLinks()
+            }
         }
     }
 
     fun updateKeywords(updated: List<String>) {
         keywords = updated
-        keywordStore.save(updated)
+        scope.launch(Dispatchers.IO) { keywordStore.save(updated) }
         if (updated.isEmpty()) followingOnly = false
     }
 
     fun markRead(item: NewsItem) {
         if (readItems.none { it.link == item.link }) {
-            readItems = (listOf(item) + readItems).take(300)
-            readStore.save(readItems)
+            val updated = (listOf(item) + readItems).take(300)
+            readItems = updated
+            scope.launch(Dispatchers.IO) { readStore.save(updated) }
         }
     }
 
     fun markUnread(item: NewsItem) {
-        readItems = readItems.filterNot { it.link == item.link }
-        readStore.save(readItems)
+        val updated = readItems.filterNot { it.link == item.link }
+        readItems = updated
+        scope.launch(Dispatchers.IO) { readStore.save(updated) }
     }
 
     fun open(item: NewsItem) {
@@ -707,8 +806,8 @@ private fun NoticiasHojeApp(
         selected = item
     }
 
-    val savedLinks = saved.map { it.link }.toSet()
-    val readLinks = readItems.map { it.link }.toSet()
+    val savedLinks = remember(saved) { saved.map { it.link }.toSet() }
+    val readLinks = remember(readItems) { readItems.map { it.link }.toSet() }
 
     BackHandler(enabled = selected != null) { selected = null }
 
@@ -774,19 +873,32 @@ private fun NoticiasHojeApp(
                     onSettingsChange = ::handleSettingsChange,
                     isSaved = current.link in savedLinks,
                     onToggleSaved = { toggleSaved(current) },
-                    offlineContent = remember(current.link, downloadedLinks) {
-                        offlineStore.load(current.link)
+                    offlineContentLoader = {
+                        withContext(Dispatchers.IO) {
+                            offlineStore.load(current.link)
+                        }
                     },
-                    initialFraction = remember(current.link) {
-                        positionStore.loadReaderFraction(current.link)
+                    initialFractionLoader = {
+                        withContext(Dispatchers.IO) {
+                            positionStore.loadReaderFraction(current.link)
+                        }
                     },
                     onFractionChange = { fraction ->
-                        positionStore.saveReaderFraction(current.link, fraction)
+                        scope.launch(Dispatchers.IO) {
+                            positionStore.saveReaderFraction(current.link, fraction)
+                        }
                     },
                     onContentLoaded = { content ->
                         onReaderContentLoaded(current, content)
                     }
                 )
+
+                !initialDataLoaded -> Box(
+                    Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator()
+                }
 
                 tab == AppTab.INICIO -> HomeScreen(
                     result = result,
@@ -802,7 +914,7 @@ private fun NoticiasHojeApp(
                     onCategoryChange = { categoryFilter = it },
                     sourceFilter = sourceFilter,
                     onSourceChange = { sourceFilter = it },
-                    sourceNames = activeSources().map { it.name },
+                    sourceNames = activeSourceNames,
                     savedLinks = savedLinks,
                     readLinks = readLinks,
                     onToggleSaved = ::toggleSaved,
@@ -815,6 +927,9 @@ private fun NoticiasHojeApp(
                     onFollowingChange = { followingOnly = it },
                     downloadedLinks = downloadedLinks,
                     refreshProgress = refreshProgress,
+                    initialVisibleCount = maxOf(
+                        60, initialFeedPosition.first + 40
+                    ),
                     hideRead = settings.hideReadOnHome,
                     onHideReadChange = { hide ->
                         handleSettingsChange(settings.copy(hideReadOnHome = hide))
@@ -860,6 +975,232 @@ private fun NoticiasHojeApp(
     }
 }
 
+private data class HomeDerived(
+    val groups: List<NewsGroup>,
+    val briefing: List<BriefingEntry>,
+    val sourceCounts: Map<String, Int>,
+    val filteredCount: Int,
+    val visibleCount: Int,
+    val followedKeywordByPrimary: Map<String, String>
+)
+
+/**
+ * Filtro + agrupamento + briefing + contagens do feed inteiro. Roda em
+ * Dispatchers.Default: fazer isso na composição (até ~960 itens, com
+ * normalização de texto por item) era a principal causa do travamento.
+ */
+private fun computeHomeDerived(
+    result: NewsResult?,
+    query: String,
+    searchPeriod: SearchPeriod,
+    onlyUnread: Boolean,
+    categoryFilter: CategoryFilter,
+    sourceFilter: String?,
+    readLinks: Set<String>,
+    keywords: List<String>,
+    followingOnly: Boolean,
+    hideRead: Boolean
+): HomeDerived {
+    val items = result?.items.orEmpty()
+    val terms = searchTerms(query)
+    val periodFilter = SearchPeriodFilter(searchPeriod)
+    val keywordMatcher = KeywordMatcher(keywords)
+    val filtered = items.filter { item ->
+        val categoryOk = categoryFilter.category == null ||
+            item.category == categoryFilter.category
+        val sourceOk = sourceFilter == null || item.sourceName == sourceFilter
+        val queryOk = matchesSearchTerms(item, terms)
+        val periodOk = periodFilter.matches(item)
+        val unreadOk = !onlyUnread || item.link !in readLinks
+        val followingOk = !followingOnly || keywordMatcher.match(item) != null
+        categoryOk && sourceOk && queryOk && periodOk && unreadOk && followingOk
+    }
+    // Ocultar lidas só afeta a tela inicial; a aba Lidas mantém o histórico.
+    val visible = if (hideRead) {
+        filtered.filterNot { it.link in readLinks }
+    } else {
+        filtered
+    }
+    // Mesma notícia em fontes diferentes vira um card só, com "+N fontes".
+    val groups = groupSimilarNews(visible, readLinks)
+    // Briefing do dia: só na tela inicial sem busca/filtros, para não
+    // poluir resultado de busca. Reusa os grupos já calculados em vez de
+    // reagrupar o feed inteiro uma segunda vez.
+    val briefingActive = query.isBlank() && !followingOnly && !onlyUnread &&
+        searchPeriod == SearchPeriod.TUDO &&
+        categoryFilter == CategoryFilter.TODAS && sourceFilter == null
+    val briefing = if (!briefingActive) {
+        emptyList()
+    } else {
+        buildDailyBriefing(
+            items = visible,
+            keywords = keywords,
+            readLinks = readLinks,
+            hideRead = false,
+            precomputedGroups = groups
+        )
+    }
+    val followedKeywordByPrimary = if (keywordMatcher.isEmpty) {
+        emptyMap()
+    } else {
+        groups.mapNotNull { group ->
+            group.all.firstNotNullOfOrNull { keywordMatcher.match(it) }
+                ?.let { group.primary.link to it }
+        }.toMap()
+    }
+    return HomeDerived(
+        groups = groups,
+        briefing = briefing,
+        sourceCounts = items.groupingBy { it.sourceName }.eachCount(),
+        filteredCount = filtered.size,
+        visibleCount = visible.size,
+        followedKeywordByPrimary = followedKeywordByPrimary
+    )
+}
+
+/**
+ * Filtro de fontes recolhido: um chip compacto com a fonte selecionada
+ * (na cor dela) que expande um menu com Todas + cada fonte, cor e
+ * contagem. Selecionar fecha o menu. Antes eram 13 chips sempre visíveis
+ * ocupando uma faixa inteira da tela.
+ */
+@Composable
+private fun SourceFilterMenu(
+    sourceNames: List<String>,
+    sourceCounts: Map<String, Int>,
+    totalCount: Int,
+    selectedSource: String?,
+    onSourceChange: (String?) -> Unit
+) {
+    var expanded by remember { mutableStateOf(false) }
+    val brand = selectedSource?.let { sourceBrandColor(it) }
+    Box {
+        FilterChip(
+            selected = selectedSource != null,
+            onClick = { expanded = true },
+            leadingIcon = if (brand != null) {
+                {
+                    Box(
+                        modifier = Modifier
+                            .size(10.dp)
+                            .background(brand, CircleShape)
+                    )
+                }
+            } else {
+                null
+            },
+            trailingIcon = {
+                Icon(
+                    imageVector = if (expanded) {
+                        Icons.Filled.ExpandLess
+                    } else {
+                        Icons.Filled.ExpandMore
+                    },
+                    contentDescription = "Escolher fonte",
+                    modifier = Modifier.size(18.dp)
+                )
+            },
+            colors = if (brand != null) {
+                FilterChipDefaults.filterChipColors(
+                    containerColor = brand.copy(alpha = 0.14f),
+                    labelColor = brand,
+                    selectedContainerColor = brand.copy(alpha = 0.22f),
+                    selectedLabelColor = brand
+                )
+            } else {
+                FilterChipDefaults.filterChipColors()
+            },
+            label = {
+                Text(
+                    text = if (selectedSource == null) {
+                        "Fontes: Todas ($totalCount)"
+                    } else {
+                        "Fonte: $selectedSource (${sourceCounts[selectedSource] ?: 0})"
+                    },
+                    maxLines = 1
+                )
+            }
+        )
+        DropdownMenu(
+            expanded = expanded,
+            onDismissRequest = { expanded = false },
+            modifier = Modifier.widthIn(min = 264.dp, max = 340.dp)
+        ) {
+            DropdownMenuItem(
+                text = { Text("Todas as fontes ($totalCount)") },
+                leadingIcon = {
+                    if (selectedSource == null) {
+                        Icon(
+                            Icons.Filled.Check,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    } else {
+                        Spacer(Modifier.size(18.dp))
+                    }
+                },
+                onClick = {
+                    onSourceChange(null)
+                    expanded = false
+                }
+            )
+            sourceNames.forEach { name ->
+                val sourceBrand = sourceBrandColor(name)
+                DropdownMenuItem(
+                    text = {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(10.dp)
+                                    .background(
+                                        sourceBrand
+                                            ?: MaterialTheme.colorScheme.primary,
+                                        CircleShape
+                                    )
+                            )
+                            Text(
+                                text = name,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = sourceBrand
+                                    ?: MaterialTheme.colorScheme.onSurface,
+                                fontWeight = if (selectedSource == name) {
+                                    FontWeight.Bold
+                                } else {
+                                    FontWeight.Normal
+                                }
+                            )
+                            Text(
+                                text = "${sourceCounts[name] ?: 0}",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    },
+                    leadingIcon = {
+                        if (selectedSource == name) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        } else {
+                            Spacer(Modifier.size(18.dp))
+                        }
+                    },
+                    onClick = {
+                        onSourceChange(name)
+                        expanded = false
+                    }
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HomeScreen(
@@ -889,54 +1230,89 @@ private fun HomeScreen(
     onFollowingChange: (Boolean) -> Unit,
     downloadedLinks: Set<String>,
     refreshProgress: RefreshProgress? = null,
+    initialVisibleCount: Int = 60,
     hideRead: Boolean = false,
     onHideReadChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val searchHistoryStore = remember { SearchHistoryStore(context) }
-    var searchHistory by remember { mutableStateOf(searchHistoryStore.load()) }
-    val filtered = result?.items.orEmpty().filter { item ->
-        val categoryOk = categoryFilter.category == null || item.category == categoryFilter.category
-        val sourceOk = sourceFilter == null || item.sourceName == sourceFilter
-        // Busca ignorando acentos, em título/resumo/fonte.
-        val queryOk = matchesSearchQuery(item, query)
-        val periodOk = matchesSearchPeriod(item, searchPeriod)
-        val unreadOk = !onlyUnread || item.link !in readLinks
-        val followingOk = !followingOnly || matchedKeyword(item, keywords) != null
-        categoryOk && sourceOk && queryOk && periodOk && unreadOk && followingOk
+    var searchHistory by remember { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(searchHistoryStore) {
+        searchHistory = withContext(Dispatchers.IO) { searchHistoryStore.load() }
     }
-    // Ocultar lidas só afeta a tela inicial; a aba Lidas mantém o histórico.
-    val visible = if (hideRead) {
-        filtered.filterNot { it.link in readLinks }
-    } else {
-        filtered
+
+    fun recordSearchHistory() {
+        if (query.isBlank()) return
+        val snapshot = query
+        scope.launch(Dispatchers.IO) {
+            searchHistory = searchHistoryStore.add(snapshot)
+        }
     }
-    // Mesma notícia em fontes diferentes vira um card só, com "+N fontes".
-    val groups = remember(visible, readLinks) {
-        groupSimilarNews(visible, readLinks)
-    }
-    // Contagem por fonte no filtro, para conferir quantas notícias cada
-    // fonte realmente entregou.
-    val sourceCounts = remember(result) {
-        result?.items.orEmpty().groupingBy { it.sourceName }.eachCount()
-    }
-    // Briefing do dia: só na tela inicial sem busca/filtros, para não
-    // poluir resultado de busca. Atualiza junto com o feed (inclusive
-    // cache offline) e respeita "Ocultar lidas".
-    val briefingActive = query.isBlank() && !followingOnly && !onlyUnread &&
-        searchPeriod == SearchPeriod.TUDO &&
-        categoryFilter == CategoryFilter.TODAS && sourceFilter == null
-    val briefing = remember(result, keywords, readLinks, hideRead, briefingActive) {
-        if (!briefingActive) {
-            emptyList()
-        } else {
-            buildDailyBriefing(
-                items = result?.items.orEmpty(),
-                keywords = keywords,
+
+    // Derivado em background; enquanto recalcula, a lista anterior fica na
+    // tela em vez de travar ou piscar vazia.
+    var derived by remember { mutableStateOf<HomeDerived?>(null) }
+    LaunchedEffect(
+        result, query, searchPeriod, onlyUnread, categoryFilter,
+        sourceFilter, readLinks, keywords, followingOnly, hideRead
+    ) {
+        if (query.isNotBlank()) delay(180L)
+        derived = withContext(Dispatchers.Default) {
+            computeHomeDerived(
+                result = result,
+                query = query,
+                searchPeriod = searchPeriod,
+                onlyUnread = onlyUnread,
+                categoryFilter = categoryFilter,
+                sourceFilter = sourceFilter,
                 readLinks = readLinks,
+                keywords = keywords,
+                followingOnly = followingOnly,
                 hideRead = hideRead
             )
         }
+    }
+    val currentDerived = derived
+    val groups = currentDerived?.groups.orEmpty()
+    val briefing = currentDerived?.briefing.orEmpty()
+    val sourceCounts = currentDerived?.sourceCounts.orEmpty()
+
+    // Paginação visual: todos os itens continuam acessíveis rolando, mas a
+    // LazyColumn só compõe/mede em lotes em vez de montar ~960 cards.
+    val filterSignature = remember(
+        query, searchPeriod, onlyUnread, categoryFilter,
+        sourceFilter, followingOnly, hideRead
+    ) {
+        listOf(
+            query, searchPeriod.name, onlyUnread, categoryFilter.name,
+            sourceFilter.orEmpty(), followingOnly, hideRead
+        ).joinToString("|")
+    }
+    var visibleGroupCount by remember(filterSignature) {
+        mutableStateOf(initialVisibleCount.coerceAtLeast(40))
+    }
+    var lastFilterSignature by remember { mutableStateOf(filterSignature) }
+    LaunchedEffect(filterSignature) {
+        if (lastFilterSignature != filterSignature) {
+            lastFilterSignature = filterSignature
+            visibleGroupCount = 60
+            listState.scrollToItem(0)
+        }
+    }
+    LaunchedEffect(listState, groups.size, visibleGroupCount) {
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        }.collect { lastVisibleIndex ->
+            if (lastVisibleIndex >= visibleGroupCount - 8 &&
+                visibleGroupCount < groups.size
+            ) {
+                visibleGroupCount += 40
+            }
+        }
+    }
+    val shownGroups = remember(groups, visibleGroupCount) {
+        groups.take(visibleGroupCount)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -957,144 +1333,103 @@ private fun HomeScreen(
             },
             singleLine = true,
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-                onSearch = {
-                    if (query.isNotBlank()) {
-                        searchHistory = searchHistoryStore.add(query)
-                    }
-                }
-            )
+            keyboardActions = KeyboardActions(onSearch = { recordSearchHistory() })
         )
 
         if (query.isBlank() && searchHistory.isNotEmpty()) {
-            Row(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Icon(
-                    Icons.Filled.History,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "  Buscas recentes",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = {
-                    searchHistoryStore.clear()
-                    searchHistory = emptyList()
-                }) {
-                    Text("Limpar")
-                }
-            }
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                items(searchHistory) { entry ->
+                item(key = "historico-label") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Filled.History,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "  Recentes",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                items(searchHistory, key = { "historico-$it" }) { entry ->
                     FilterChip(
                         selected = false,
                         onClick = {
                             onQueryChange(entry)
-                            searchHistory = searchHistoryStore.add(entry)
+                            scope.launch(Dispatchers.IO) {
+                                searchHistory = searchHistoryStore.add(entry)
+                            }
                         },
                         label = { Text(entry, maxLines = 1) }
                     )
+                }
+                item(key = "historico-limpar") {
+                    TextButton(onClick = {
+                        searchHistory = emptyList()
+                        scope.launch(Dispatchers.IO) { searchHistoryStore.clear() }
+                    }) {
+                        Text("Limpar")
+                    }
                 }
             }
             Spacer(Modifier.height(6.dp))
         }
 
+        // Uma faixa só de filtros: fontes recolhidas num menu expansível,
+        // categoria/período/toggles rolando na horizontal.
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            items(SearchPeriod.entries) { period ->
-                FilterChip(
-                    selected = searchPeriod == period,
-                    onClick = { onSearchPeriodChange(period) },
-                    label = { Text(period.label) }
+            item(key = "filtro-fontes") {
+                SourceFilterMenu(
+                    sourceNames = sourceNames,
+                    sourceCounts = sourceCounts,
+                    totalCount = result?.items?.size ?: 0,
+                    selectedSource = sourceFilter,
+                    onSourceChange = onSourceChange
                 )
             }
-            item {
-                FilterChip(
-                    selected = onlyUnread,
-                    onClick = { onOnlyUnreadChange(!onlyUnread) },
-                    label = { Text("Só não lidas") }
-                )
-            }
-        }
-        Spacer(Modifier.height(6.dp))
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
-                FilterChip(
-                    selected = followingOnly,
-                    onClick = { onFollowingChange(!followingOnly) },
-                    label = { Text("★ Seguindo") }
-                )
-            }
-            item {
-                FilterChip(
-                    selected = hideRead,
-                    onClick = { onHideReadChange(!hideRead) },
-                    label = { Text("Ocultar lidas") }
-                )
-            }
-            items(CategoryFilter.entries) { filter ->
+            items(CategoryFilter.entries, key = { "categoria-${it.name}" }) { filter ->
                 FilterChip(
                     selected = categoryFilter == filter,
                     onClick = { onCategoryChange(filter) },
                     label = { Text(filter.label) }
                 )
             }
-        }
-        Spacer(Modifier.height(6.dp))
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 16.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            item {
+            item(key = "filtro-seguindo") {
                 FilterChip(
-                    selected = sourceFilter == null,
-                    onClick = { onSourceChange(null) },
-                    label = {
-                        Text("Todas as fontes (${result?.items?.size ?: 0})")
-                    }
+                    selected = followingOnly,
+                    onClick = { onFollowingChange(!followingOnly) },
+                    label = { Text("★ Seguindo") }
                 )
             }
-            items(sourceNames) { name ->
-                val brand = sourceBrandColor(name)
+            item(key = "filtro-ocultar-lidas") {
                 FilterChip(
-                    selected = sourceFilter == name,
-                    onClick = { onSourceChange(name) },
-                    leadingIcon = if (brand != null) {
-                        {
-                            Box(
-                                modifier = Modifier
-                                    .size(10.dp)
-                                    .background(brand, CircleShape)
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                    colors = if (brand != null) {
-                        FilterChipDefaults.filterChipColors(
-                            containerColor = brand.copy(alpha = 0.14f),
-                            labelColor = brand,
-                            selectedContainerColor = brand,
-                            selectedLabelColor = readableOnColor(brand)
-                        )
-                    } else {
-                        FilterChipDefaults.filterChipColors()
-                    },
-                    label = { Text("$name (${sourceCounts[name] ?: 0})") }
+                    selected = hideRead,
+                    onClick = { onHideReadChange(!hideRead) },
+                    label = { Text("Ocultar lidas") }
+                )
+            }
+            items(SearchPeriod.entries, key = { "periodo-${it.name}" }) { period ->
+                FilterChip(
+                    selected = searchPeriod == period,
+                    onClick = { onSearchPeriodChange(period) },
+                    label = { Text(period.label) }
+                )
+            }
+            item(key = "filtro-nao-lidas") {
+                FilterChip(
+                    selected = onlyUnread,
+                    onClick = { onOnlyUnreadChange(!onlyUnread) },
+                    label = { Text("Só não lidas") }
                 )
             }
         }
@@ -1160,10 +1495,16 @@ private fun HomeScreen(
                 )
             }
 
-            visible.isEmpty() -> {
+            currentDerived == null -> {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            }
+
+            currentDerived.visibleCount == 0 -> {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text(
-                        text = if (hideRead && filtered.isNotEmpty()) {
+                        text = if (hideRead && currentDerived.filteredCount > 0) {
                             "Nenhuma notícia não lida neste filtro. " +
                                 "Desative \"Ocultar lidas\" para ver as já lidas."
                         } else if (followingOnly && keywords.isEmpty()) {
@@ -1198,7 +1539,7 @@ private fun HomeScreen(
                         result?.failureWarning()
                     }
                     if (!warning.isNullOrBlank()) {
-                        item {
+                        item(key = "aviso-fontes", contentType = "aviso") {
                             Card(
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer
@@ -1214,7 +1555,7 @@ private fun HomeScreen(
                         }
                     }
                     if (briefing.isNotEmpty()) {
-                        item(key = "briefing-do-dia") {
+                        item(key = "briefing-do-dia", contentType = "briefing") {
                             DailyBriefingCard(
                                 entries = briefing,
                                 readLinks = readLinks,
@@ -1222,7 +1563,11 @@ private fun HomeScreen(
                             )
                         }
                     }
-                    items(groups, key = { it.primary.link }) { group ->
+                    items(
+                        shownGroups,
+                        key = { it.primary.link },
+                        contentType = { "noticia" }
+                    ) { group ->
                         val item = group.primary
                         NewsCard(
                             item = item,
@@ -1231,30 +1576,43 @@ private fun HomeScreen(
                             onToggleSaved = { onToggleSaved(item) },
                             onMarkUnread = { onMarkUnread(item) },
                             onOpen = {
-                                // Abrir um resultado também registra a
-                                // busca no histórico recente.
-                                if (query.isNotBlank()) {
-                                    searchHistory =
-                                        searchHistoryStore.add(query)
-                                }
+                                recordSearchHistory()
                                 onOpen(item)
                             },
                             groupOthers = group.others,
                             savedLinks = savedLinks,
                             readLinks = readLinks,
                             onOpenOther = { other ->
-                                if (query.isNotBlank()) {
-                                    searchHistory =
-                                        searchHistoryStore.add(query)
-                                }
+                                recordSearchHistory()
                                 onOpen(other)
                             },
                             onToggleSavedOther = onToggleSaved,
-                            followedKeyword = group.all.firstNotNullOfOrNull {
-                                matchedKeyword(it, keywords)
-                            },
+                            followedKeyword =
+                                currentDerived.followedKeywordByPrimary[item.link],
                             isDownloaded = item.link in downloadedLinks
                         )
+                    }
+                    if (shownGroups.size < groups.size) {
+                        item(key = "carregando-mais", contentType = "rodape") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 8.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text(
+                                    text = "  Mostrando ${shownGroups.size} de " +
+                                        "${groups.size} notícias",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1268,8 +1626,12 @@ private fun HomeScreen(
  */
 @Composable
 private fun sourceBrandColor(sourceName: String): Color? {
-    val argb = sourceBrandColorArgb(sourceName) ?: return null
-    return readableSiteColor(Color(argb), MaterialTheme.colorScheme.surface)
+    val surface = MaterialTheme.colorScheme.surface
+    return remember(sourceName, surface) {
+        sourceBrandColorArgb(sourceName)?.let { argb ->
+            readableSiteColor(Color(argb), surface)
+        }
+    }
 }
 
 /** Cor da fonte esmaecida para notícia lida, sem virar cinza total. */
@@ -1278,12 +1640,14 @@ private fun mutedSourceColor(sourceName: String): Color {
     val brand = sourceBrandColor(sourceName)
         ?: return MaterialTheme.colorScheme.onSurfaceVariant
     val gray = MaterialTheme.colorScheme.onSurfaceVariant
-    return Color(
-        red = brand.red * 0.45f + gray.red * 0.55f,
-        green = brand.green * 0.45f + gray.green * 0.55f,
-        blue = brand.blue * 0.45f + gray.blue * 0.55f,
-        alpha = 1f
-    )
+    return remember(brand, gray) {
+        Color(
+            red = brand.red * 0.45f + gray.red * 0.55f,
+            green = brand.green * 0.45f + gray.green * 0.55f,
+            blue = brand.blue * 0.45f + gray.blue * 0.55f,
+            alpha = 1f
+        )
+    }
 }
 
 /**
@@ -1338,6 +1702,145 @@ private fun readableOnColor(background: Color): Color =
         Color.White
     }
 
+
+/**
+ * Coil configurado para foto de notícia: cache de memória/disco, crossfade
+ * curto e timeouts. Sem isso, cada card baixava/decodificava a foto no
+ * tamanho original do portal e a rolagem travava; sem User-Agent/Accept,
+ * parte dos CDNs recusava a imagem.
+ */
+private fun buildImageLoader(context: android.content.Context): ImageLoader {
+    val httpClient = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
+        .addInterceptor { chain ->
+            val request = chain.request().newBuilder()
+                .header(
+                    "User-Agent",
+                    "NoticiasHoje/0.6.0 (prototipo Android; leitor nativo com atribuicao da fonte)"
+                )
+                .header(
+                    "Accept",
+                    "image/avif,image/webp,image/apng,image/*,*/*;q=0.8"
+                )
+                .build()
+            chain.proceed(request)
+        }
+        .build()
+    return ImageLoader.Builder(context)
+        .okHttpClient(httpClient)
+        .memoryCache {
+            MemoryCache.Builder(context)
+                .maxSizePercent(0.18)
+                .build()
+        }
+        .diskCache {
+            DiskCache.Builder()
+                .directory(context.cacheDir.resolve("image_cache"))
+                .maxSizeBytes(128L * 1024 * 1024)
+                .build()
+        }
+        .crossfade(150)
+        // Foto de matéria tem URL estável; respeitar header de expiração
+        // curto de CDN fazia baixar a mesma foto toda hora.
+        .respectCacheHeaders(false)
+        .build()
+}
+
+/**
+ * Foto de card/leitor com tamanho-alvo de decodificação, placeholder
+ * discreto na proporção final (sem salto de layout) e erro escondendo a
+ * área inteira em vez de deixar espaço quebrado. [referer] é a URL da
+ * matéria, como o navegador mandaria, para CDN com proteção anti-hotlink.
+ */
+@Composable
+private fun NewsImage(
+    url: String?,
+    referer: String?,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    targetWidthPx: Int = 900,
+    targetHeightPx: Int = 506,
+    aspectRatio: Float? = 16f / 9f,
+    dynamicAspectRatio: Boolean = false,
+    alpha: Float = 1f,
+    colorFilter: ColorFilter? = null,
+    caption: String? = null,
+    captionHorizontalPadding: Dp = 0.dp
+) {
+    val context = LocalContext.current
+    val normalizedUrl = remember(url, referer) {
+        normalizeImageUrl(url, referer)
+    }
+    var failed by remember(normalizedUrl) { mutableStateOf(false) }
+    var loadedAspectRatio by remember(normalizedUrl, aspectRatio) {
+        mutableStateOf(aspectRatio ?: 1.6f)
+    }
+    val request = remember(
+        context, normalizedUrl, referer, targetWidthPx, targetHeightPx
+    ) {
+        normalizedUrl?.let { imageUrl ->
+            ImageRequest.Builder(context)
+                .data(imageUrl)
+                .size(targetWidthPx, targetHeightPx)
+                .precision(Precision.INEXACT)
+                .scale(Scale.FILL)
+                .crossfade(150)
+                .diskCacheKey(imageUrl)
+                .memoryCacheKey("$imageUrl|${targetWidthPx}x$targetHeightPx")
+                .apply {
+                    if (!referer.isNullOrBlank() && referer.startsWith("http")) {
+                        setHeader("Referer", referer)
+                    }
+                }
+                .build()
+        }
+    }
+    if (normalizedUrl == null || request == null || failed) return
+    Column(modifier = modifier) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(loadedAspectRatio.coerceIn(0.72f, 1.91f))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .alpha(alpha),
+                contentScale = ContentScale.Crop,
+                colorFilter = colorFilter,
+                onSuccess = { state ->
+                    if (dynamicAspectRatio) {
+                        val size = state.painter.intrinsicSize
+                        if (size.width > 0f && size.height > 0f) {
+                            val ratio = (size.width / size.height)
+                                .coerceIn(0.72f, 1.91f)
+                            if (abs(ratio - loadedAspectRatio) > 0.02f) {
+                                loadedAspectRatio = ratio
+                            }
+                        }
+                    }
+                },
+                onError = { failed = true }
+            )
+        }
+        caption?.takeIf { it.isNotBlank() }?.let { text ->
+            Text(
+                text = text,
+                modifier = Modifier.padding(
+                    horizontal = captionHorizontalPadding,
+                    vertical = 8.dp
+                ),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}
+
 /**
  * Briefing do dia no topo do Início: as notícias mais importantes do
  * feed atual, agrupadas por editoria. Tocar abre no leitor nativo;
@@ -1368,7 +1871,7 @@ private fun DailyBriefingCard(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            val bySection = entries.groupBy { it.section }
+            val bySection = remember(entries) { entries.groupBy { it.section } }
             bySection.forEach { (section, sectionEntries) ->
                 Spacer(Modifier.height(10.dp))
                 Text(
@@ -1457,15 +1960,47 @@ private fun SavedListScreen(
         }
         return
     }
+    var followedByLink by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    LaunchedEffect(items, keywords) {
+        followedByLink = withContext(Dispatchers.Default) {
+            val matcher = KeywordMatcher(keywords)
+            if (matcher.isEmpty) {
+                emptyMap()
+            } else {
+                items.mapNotNull { item ->
+                    matcher.match(item)?.let { item.link to it }
+                }.toMap()
+            }
+        }
+    }
+    val listState = rememberLazyListState()
+    var visibleCount by remember(title) { mutableStateOf(60) }
+    LaunchedEffect(listState, items.size, visibleCount) {
+        snapshotFlow {
+            listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+        }.collect { lastVisibleIndex ->
+            if (lastVisibleIndex >= visibleCount - 8 &&
+                visibleCount < items.size
+            ) {
+                visibleCount += 40
+            }
+        }
+    }
+    val shownItems = remember(items, visibleCount) { items.take(visibleCount) }
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "titulo-lista", contentType = "titulo") {
             Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
         }
-        items(items, key = { it.link }) { item ->
+        items(
+            shownItems,
+            key = { it.link },
+            contentType = { "noticia" }
+        ) { item ->
             NewsCard(
                 item = item,
                 isSaved = item.link in savedLinks,
@@ -1473,12 +2008,15 @@ private fun SavedListScreen(
                 onToggleSaved = { onToggleSaved(item) },
                 onMarkUnread = { onMarkUnread(item) },
                 onOpen = { onOpen(item) },
-                followedKeyword = matchedKeyword(item, keywords),
+                followedKeyword = followedByLink[item.link],
                 isDownloaded = item.link in downloadedLinks
             )
         }
     }
 }
+
+private val readImageColorFilter: ColorFilter =
+    ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(0.12f) })
 
 @Composable
 private fun NewsCard(
@@ -1520,21 +2058,16 @@ private fun NewsCard(
     ) {
         Column {
             if (!item.imageUrl.isNullOrBlank()) {
-                AsyncImage(
-                    model = item.imageUrl,
+                NewsImage(
+                    url = item.imageUrl,
+                    referer = item.link,
                     contentDescription = null,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                        .alpha(if (isRead) 0.72f else 1f),
-                    contentScale = ContentScale.Crop,
-                    colorFilter = if (isRead) {
-                        ColorFilter.colorMatrix(
-                            ColorMatrix().apply { setToSaturation(0.12f) }
-                        )
-                    } else {
-                        null
-                    }
+                    modifier = Modifier.fillMaxWidth(),
+                    targetWidthPx = 900,
+                    targetHeightPx = 506,
+                    aspectRatio = 16f / 9f,
+                    alpha = if (isRead) 0.72f else 1f,
+                    colorFilter = if (isRead) readImageColorFilter else null
                 )
             }
             Column(modifier = Modifier.padding(14.dp)) {
@@ -1587,13 +2120,16 @@ private fun NewsCard(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                Text(
-                    text = listOfNotNull(
+                val metaText = remember(item, isRead) {
+                    listOfNotNull(
                         item.category.label,
                         formatTime(item.publishedAtMillis, item.publishedAtVerified),
                         if (item.fromFallback) "via fonte alternativa" else null,
                         if (isRead) "lida" else null
-                    ).joinToString(" • "),
+                    ).joinToString(" • ")
+                }
+                Text(
+                    text = metaText,
                     style = MaterialTheme.typography.bodySmall,
                     color = secondaryColor
                 )
@@ -2122,8 +2658,8 @@ private fun ReaderScreen(
     onSettingsChange: (AppSettings) -> Unit = {},
     isSaved: Boolean,
     onToggleSaved: () -> Unit,
-    offlineContent: ArticleContent? = null,
-    initialFraction: Float = 0f,
+    offlineContentLoader: suspend () -> ArticleContent? = { null },
+    initialFractionLoader: suspend () -> Float = { 0f },
     onFractionChange: (Float) -> Unit = {},
     onContentLoaded: (ArticleContent) -> Unit = {}
 ) {
@@ -2131,10 +2667,15 @@ private fun ReaderScreen(
     val articleRepository = remember { ArticleRepository() }
     var retryKey by remember(item.link) { mutableStateOf(0) }
     var state by remember(item.link) { mutableStateOf<ReaderState>(ReaderState.Loading) }
+    var initialFraction by remember(item.link) { mutableStateOf(0f) }
 
     LaunchedEffect(item.link, retryKey) {
+        initialFraction = initialFractionLoader()
         // Item baixado para ler mais tarde abre do aparelho, sem internet.
-        if (retryKey == 0 && offlineContent != null) {
+        // A leitura do artigo offline (JSON grande) roda fora da thread
+        // principal, dentro do loader.
+        val offlineContent = if (retryKey == 0) offlineContentLoader() else null
+        if (offlineContent != null) {
             state = ReaderState.Success(offlineContent)
             return@LaunchedEffect
         }
@@ -2292,12 +2833,25 @@ private fun ArticleReader(
     var translateError by remember(item.link) { mutableStateOf<String?>(null) }
 
     val displayed = if (showingTranslated) translated ?: content else content
-    val english = remember(item.link, content) { looksEnglish(item, content) }
-    val summaryBullets = remember(displayed) {
-        ArticleSummaryGenerator.generate(displayed)
+    // Resumo/tempo/idioma varrem o texto inteiro: background, não a
+    // composição. Enquanto calcula, o cabeçalho já aparece.
+    var english by remember(item.link) { mutableStateOf(false) }
+    var summaryBullets by remember(item.link) {
+        mutableStateOf<List<String>>(emptyList())
     }
-    val readingMinutes = remember(displayed) {
-        ArticleSummaryGenerator.readingMinutes(displayed)
+    var readingMinutes by remember(item.link) { mutableStateOf(1) }
+    LaunchedEffect(item.link, content) {
+        english = withContext(Dispatchers.Default) {
+            looksEnglish(item, content)
+        }
+    }
+    LaunchedEffect(displayed) {
+        val computed = withContext(Dispatchers.Default) {
+            ArticleSummaryGenerator.generate(displayed) to
+                ArticleSummaryGenerator.readingMinutes(displayed)
+        }
+        summaryBullets = computed.first
+        readingMinutes = computed.second
     }
 
     fun translate() {
@@ -2309,10 +2863,16 @@ private fun ArticleReader(
             translating = true
             translateError = null
             try {
-                val cached = translationCache.load(item.link)
+                val cached = withContext(Dispatchers.IO) {
+                    translationCache.load(item.link)
+                }
                 val result = cached ?: ArticleTranslator().translate(content) { status ->
                     translateStatus = status
-                }.also { translationCache.save(item.link, it) }
+                }.also { translatedContent ->
+                    withContext(Dispatchers.IO) {
+                        translationCache.save(item.link, translatedContent)
+                    }
+                }
                 translated = result
                 showingTranslated = true
             } catch (e: Exception) {
@@ -2325,39 +2885,33 @@ private fun ArticleReader(
         }
     }
 
-    // Progresso pelo deslocamento real da rolagem: scroll atual / scroll
-    // máximo. Como o ScrollState já considera altura da viewport, paddings
-    // e o tamanho atual do conteúdo (inclusive mudança de fonte), no fim
-    // do texto a barra chega a 100%. Se couber sem rolagem, mostra 100%.
-    val scrollState = remember(item.link) { ScrollState(0) }
-    val progress by remember(item.link) {
-        derivedStateOf {
-            val max = scrollState.maxValue
-            when {
-                max <= 0 -> 1f
-                max == Int.MAX_VALUE -> 0f // ainda sem medição do conteúdo
-                else -> (scrollState.value.toFloat() / max).coerceIn(0f, 1f)
-            }
-        }
-    }
+    // Leitor em LazyColumn: só os blocos visíveis são compostos/medidos.
+    // Antes, uma Column com rolagem compunha a matéria inteira de uma vez
+    // e travava ao abrir/rolar texto longo.
+    val listState = rememberLazyListState()
 
     // Restaura onde parou, pela fração lida (vale mesmo se o tamanho da
     // fonte tiver mudado desde a última leitura).
     var positionRestored by remember(item.link) { mutableStateOf(false) }
-    LaunchedEffect(scrollState.maxValue) {
-        val max = scrollState.maxValue
-        if (!positionRestored && max in 1 until Int.MAX_VALUE) {
+    LaunchedEffect(item.link, initialFraction, displayed.blocks.size) {
+        if (!positionRestored) {
+            val totalItems = snapshotFlow {
+                listState.layoutInfo.totalItemsCount
+            }.first { it > 1 }
             if (initialFraction > 0f) {
-                scrollState.scrollTo((initialFraction * max).roundToInt())
+                listState.scrollToItem(
+                    ((totalItems - 1) * initialFraction).roundToInt()
+                        .coerceIn(0, totalItems - 1)
+                )
             }
-            positionRestored = true
-        } else if (!positionRestored && max == 0) {
             positionRestored = true
         }
     }
-    LaunchedEffect(scrollState) {
+    LaunchedEffect(listState, item.link) {
         var lastSaved = initialFraction
-        snapshotFlow { progress }.collect { fraction ->
+        snapshotFlow { listState.readerFraction() }.collectLatest { fraction ->
+            // Grava só quando a rolagem assenta, não a cada bloco.
+            delay(700L)
             if (abs(fraction - lastSaved) >= 0.01f) {
                 lastSaved = fraction
                 onFractionChange(fraction)
@@ -2366,18 +2920,13 @@ private fun ArticleReader(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        LinearProgressIndicator(
-            progress = { progress },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(3.dp)
-        )
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(scrollState)
-                .padding(bottom = 48.dp)
+        ReaderProgressBar(listState)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 48.dp)
         ) {
+          item(key = "cabecalho-leitor", contentType = "cabecalho") {
             Column(
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 26.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -2542,35 +3091,52 @@ private fun ArticleReader(
                     onSettingsChange = onSettingsChange
                 )
             }
+          }
 
             if (!displayed.imageUrl.isNullOrBlank()) {
+              item(key = "imagem-principal", contentType = "imagem") {
                 Column {
-                    AsyncImage(
-                        model = displayed.imageUrl,
-                        contentDescription = displayed.imageCaption ?: displayed.title,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 360.dp),
-                        contentScale = ContentScale.Crop
+                    NewsImage(
+                        url = displayed.imageUrl,
+                        referer = displayed.originalUrl,
+                        contentDescription = displayed.imageCaption
+                            ?: displayed.title,
+                        modifier = Modifier.fillMaxWidth(),
+                        targetWidthPx = 1200,
+                        targetHeightPx = 900,
+                        aspectRatio = 16f / 10f,
+                        dynamicAspectRatio = true,
+                        caption = displayed.imageCaption,
+                        captionHorizontalPadding = 22.dp
                     )
-                    displayed.imageCaption?.takeIf { it.isNotBlank() }?.let { caption ->
-                        Text(
-                            text = caption,
-                            modifier = Modifier.padding(horizontal = 22.dp, vertical = 8.dp),
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                     Spacer(Modifier.height(10.dp))
                 }
+              }
             }
 
-            val portalLinkColor = sourceLinkColorArgb(displayed.sourceName)
-                ?.let { readableSiteColor(Color(it), MaterialTheme.colorScheme.surface) }
-            displayed.blocks.forEach { block ->
-                ReaderBlock(block, settings, portalLinkColor)
+            val surfaceColor = MaterialTheme.colorScheme.surface
+            val portalLinkColor = remember(displayed.sourceName, surfaceColor) {
+                sourceLinkColorArgb(displayed.sourceName)?.let {
+                    readableSiteColor(Color(it), surfaceColor)
+                }
+            }
+            itemsIndexed(
+                displayed.blocks,
+                key = { index, block ->
+                    "bloco-$index-${block::class.simpleName}"
+                },
+                contentType = { _, block -> block::class.simpleName }
+            ) { _, block ->
+                ReaderBlock(
+                    block = block,
+                    scale = settings.readerFontScale,
+                    fontFamily = settings.readerFont.family,
+                    referer = displayed.originalUrl,
+                    portalLinkColor = portalLinkColor
+                )
             }
 
+          item(key = "rodape-leitor", contentType = "rodape") {
             Column(
                 modifier = Modifier.padding(horizontal = 22.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2592,8 +3158,49 @@ private fun ArticleReader(
                     Text("  Ver original")
                 }
             }
+          }
         }
     }
+}
+
+/** Fração lida aproximada da LazyColumn do leitor (0..1). */
+private fun LazyListState.readerFraction(): Float {
+    val layout = layoutInfo
+    val total = layout.totalItemsCount
+    if (total <= 1) return 1f
+    val visible = layout.visibleItemsInfo
+    if (visible.isEmpty()) return 0f
+    val last = visible.last()
+    if (last.index >= total - 1 &&
+        last.offset + last.size <= layout.viewportEndOffset + 1
+    ) {
+        return 1f
+    }
+    val first = visible.first()
+    val itemFraction = if (first.size > 0) {
+        (-first.offset).toFloat() / first.size.toFloat()
+    } else {
+        0f
+    }.coerceIn(0f, 1f)
+    return ((first.index + itemFraction) / (total - 1).toFloat())
+        .coerceIn(0f, 1f)
+}
+
+/**
+ * Barra de progresso isolada: só ela recompõe durante a rolagem, não a
+ * matéria inteira.
+ */
+@Composable
+private fun ReaderProgressBar(listState: LazyListState) {
+    val progress by remember(listState) {
+        derivedStateOf { listState.readerFraction() }
+    }
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+    )
 }
 
 /**
@@ -2810,7 +3417,7 @@ private fun FormattedReaderText(
         }
     }
     var layoutResult by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
-    val hasLinks = spans.any { !it.linkUrl.isNullOrBlank() }
+    val hasLinks = remember(spans) { spans.any { !it.linkUrl.isNullOrBlank() } }
     Text(
         text = annotated,
         modifier = if (hasLinks) {
@@ -2846,7 +3453,11 @@ private fun FormattedReaderText(
         fontStyle = fontStyle,
         fontSize = fontSize,
         lineHeight = lineHeight,
-        onTextLayout = { layoutResult = it }
+        onTextLayout = if (hasLinks) {
+            { layoutResult = it }
+        } else {
+            {}
+        }
     )
 }
 
@@ -2960,11 +3571,11 @@ private fun relativeLuminance(color: Color): Double {
 @Composable
 private fun ReaderBlock(
     block: ArticleBlock,
-    settings: AppSettings,
+    scale: Float,
+    fontFamily: FontFamily,
+    referer: String,
     portalLinkColor: Color? = null
 ) {
-    val scale = settings.readerFontScale
-    val fontFamily = settings.readerFont.family
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -3053,23 +3664,17 @@ private fun ReaderBlock(
                 }
             }
 
-            is ArticleBlock.Image -> Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                AsyncImage(
-                    model = block.url,
-                    contentDescription = block.caption,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 420.dp),
-                    contentScale = ContentScale.Crop
-                )
-                block.caption?.takeIf { it.isNotBlank() }?.let { caption ->
-                    Text(
-                        text = caption,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+            is ArticleBlock.Image -> NewsImage(
+                url = block.url,
+                referer = referer,
+                contentDescription = block.caption,
+                modifier = Modifier.fillMaxWidth(),
+                targetWidthPx = 1080,
+                targetHeightPx = 810,
+                aspectRatio = 16f / 10f,
+                dynamicAspectRatio = true,
+                caption = block.caption
+            )
         }
         Spacer(Modifier.height(20.dp))
     }

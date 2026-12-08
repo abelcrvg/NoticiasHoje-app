@@ -32,25 +32,59 @@ fun groupSimilarNews(
 ): List<NewsGroup> {
     val deduped = dedupeNearDuplicatesSameSource(items)
     val groups = mutableListOf<MutableList<Prepared>>()
-    val prepared = deduped.map { Prepared(it) }
+    // Índice invertido token -> grupos. Comparar cada candidato com os
+    // últimos 120 grupos (960 itens) era O(n x grupos) com interseções de
+    // conjuntos na thread principal e travava a lista. Só grupo que
+    // compartilha pelo menos 2 tokens com o candidato pode casar (a
+    // relação com o item principal exige isso), então o índice corta a
+    // quase totalidade das comparações sem mudar o critério.
+    val groupsByToken = mutableMapOf<String, MutableSet<Int>>()
+    val groupsByLink = mutableMapOf<String, MutableSet<Int>>()
 
-    for (candidate in prepared) {
+    fun indexGroup(groupIndex: Int, prepared: Prepared) {
+        for (token in prepared.titleTokens) {
+            groupsByToken.getOrPut(token) { mutableSetOf() } += groupIndex
+        }
+        groupsByLink.getOrPut(prepared.item.link) { mutableSetOf() } += groupIndex
+    }
+
+    for (item in deduped) {
+        val candidate = Prepared(item)
         val recentStart = (groups.size - MAX_COMPARE_GROUPS).coerceAtLeast(0)
-        val match = groups.subList(recentStart, groups.size).firstOrNull { group ->
-            // Evita "ponte" entre notícias diferentes: além de casar com
-            // algum membro, o candidato precisa ter alguma relação com o
-            // item principal do grupo.
-            val primary = group.first()
-            val relatesToPrimary = primary.item.link == candidate.item.link ||
-                primary.titleTokens.intersect(candidate.titleTokens).size >= 2
-            relatesToPrimary && group.any { existing ->
-                isSameStory(existing, candidate)
+        val sharedCounts = mutableMapOf<Int, Int>()
+        for (token in candidate.titleTokens) {
+            for (groupIndex in groupsByToken[token].orEmpty()) {
+                if (groupIndex >= recentStart) {
+                    sharedCounts[groupIndex] = (sharedCounts[groupIndex] ?: 0) + 1
+                }
             }
         }
-        if (match != null) {
-            match += candidate
+        val candidateGroupIndices = sharedCounts.entries
+            .filter { it.value >= 2 }
+            .map { it.key }
+            .toMutableSet()
+        candidateGroupIndices += groupsByLink[candidate.item.link]
+            .orEmpty().filter { it >= recentStart }
+        val matchIndex = candidateGroupIndices
+            .sorted()
+            .firstOrNull { groupIndex ->
+                val group = groups[groupIndex]
+                // Evita "ponte" entre notícias diferentes: além de casar com
+                // algum membro, o candidato precisa ter alguma relação com o
+                // item principal do grupo.
+                val primary = group.first()
+                val relatesToPrimary = primary.item.link == candidate.item.link ||
+                    primary.titleTokens.intersect(candidate.titleTokens).size >= 2
+                relatesToPrimary && group.any { existing ->
+                    isSameStory(existing, candidate)
+                }
+            }
+        if (matchIndex != null) {
+            groups[matchIndex] += candidate
+            indexGroup(matchIndex, candidate)
         } else {
             groups += mutableListOf(candidate)
+            indexGroup(groups.lastIndex, candidate)
         }
     }
 
@@ -76,16 +110,48 @@ fun groupSimilarNews(
 fun dedupeNearDuplicatesSameSource(items: List<NewsItem>): List<NewsItem> {
     val kept = mutableListOf<Prepared>()
     val keptItems = mutableListOf<NewsItem>()
+    // Índice por fonte+token: duplicada quase igual compartilha título
+    // exato ou pelo menos 3 tokens, então não precisa comparar o item com
+    // todos os anteriores da mesma fonte (O(n²) no feed de ~960).
+    val keptBySourceToken = mutableMapOf<String, MutableSet<Int>>()
+    val keptBySourceTitle = mutableMapOf<String, Int>()
+    val keptByLink = mutableMapOf<String, Int>()
+
+    fun sourceKey(item: NewsItem): String = item.sourceName.lowercase(Locale.ROOT)
+
     for (item in items) {
         val candidate = Prepared(item)
-        val duplicateIndex = kept.indices.reversed().firstOrNull { index ->
-            val existing = kept[index]
-            existing.item.sourceName.equals(item.sourceName, ignoreCase = true) &&
-                isNearDuplicate(existing, candidate)
+        val source = sourceKey(item)
+        val candidateIndices = mutableSetOf<Int>()
+        keptByLink[item.link]?.let { candidateIndices += it }
+        if (candidate.normalizedTitle.isNotBlank()) {
+            keptBySourceTitle["$source|${candidate.normalizedTitle}"]
+                ?.let { candidateIndices += it }
+        }
+        val sharedCounts = mutableMapOf<Int, Int>()
+        for (token in candidate.titleTokens) {
+            for (index in keptBySourceToken["$source|$token"].orEmpty()) {
+                sharedCounts[index] = (sharedCounts[index] ?: 0) + 1
+            }
+        }
+        candidateIndices += sharedCounts.filterValues { it >= 3 }.keys
+        // Mantém a semântica anterior: a duplicada mais recente vence.
+        val duplicateIndex = candidateIndices.sortedDescending().firstOrNull { index ->
+            isNearDuplicate(kept[index], candidate)
         }
         if (duplicateIndex == null) {
+            val index = kept.size
             kept += candidate
             keptItems += item
+            keptByLink[item.link] = index
+            if (candidate.normalizedTitle.isNotBlank()) {
+                keptBySourceTitle.putIfAbsent(
+                    "$source|${candidate.normalizedTitle}", index
+                )
+            }
+            for (token in candidate.titleTokens) {
+                keptBySourceToken.getOrPut("$source|$token") { mutableSetOf() } += index
+            }
         } else {
             keptItems[duplicateIndex] =
                 mergeDuplicateMetadata(keptItems[duplicateIndex], item)
@@ -110,7 +176,8 @@ private fun mergeDuplicateMetadata(preferred: NewsItem, other: NewsItem): NewsIt
             other.summary.length > preferred.summary.length + 40 -> other.summary
             else -> preferred.summary
         },
-        imageUrl = preferred.imageUrl ?: other.imageUrl,
+        imageUrl = normalizeImageUrl(preferred.imageUrl, preferred.link)
+            ?: normalizeImageUrl(other.imageUrl, other.link),
         publishedAtMillis = verifiedDate,
         publishedAtVerified = verifiedDate != null,
         firstSeenAtMillis = firstSeen
@@ -208,7 +275,7 @@ private fun distinctiveTokens(text: String): Set<String> =
         .toSet()
 
 private fun properNameTokens(title: String): Set<String> =
-    title.split(Regex("[^\\p{L}\\p{N}]+"))
+    title.split(NON_WORD_REGEX)
         .drop(1) // primeira palavra é capitalizada por ser início de frase
         .filter { word ->
             word.length >= 3 &&
@@ -223,23 +290,44 @@ private fun properNameTokens(title: String): Set<String> =
 fun normalizeForMatch(text: String): String {
     val noDiacritics = Normalizer.normalize(
         text.lowercase(Locale.ROOT), Normalizer.Form.NFD
-    ).replace(Regex("\\p{M}+"), "")
-    return noDiacritics.replace(Regex("[^a-z0-9]+"), " ").trim()
+    ).replace(COMBINING_MARKS_REGEX, "")
+    return noDiacritics.replace(NON_ALNUM_REGEX, " ").trim()
+}
+
+/**
+ * Palavras seguidas pré-normalizadas. Normalizar palavra e título/resumo
+ * de novo para cada item (960 x palavras) a cada recomposição era uma das
+ * causas do travamento; o matcher normaliza as palavras uma vez e cada
+ * item uma vez por cálculo em background.
+ */
+class KeywordMatcher(keywords: List<String>) {
+    private val needles: List<Pair<String, String>> = keywords
+        .map { keyword -> keyword to normalizeForMatch(keyword) }
+        .filter { it.second.isNotBlank() }
+
+    val isEmpty: Boolean get() = needles.isEmpty()
+
+    /** Palavra seguida que casa com título/resumo, como o usuário digitou. */
+    fun match(item: NewsItem): String? {
+        if (needles.isEmpty()) return null
+        val haystack = " ${normalizeForMatch(item.title)} " +
+            "${normalizeForMatch(item.summary)} "
+        return needles.firstOrNull { (_, needle) ->
+            haystack.contains(" $needle ")
+        }?.first
+    }
 }
 
 /**
  * Palavra/frase seguida que casa com o título ou resumo da notícia,
  * ignorando acentos e maiúsculas. Retorna a palavra como o usuário digitou.
  */
-fun matchedKeyword(item: NewsItem, keywords: List<String>): String? {
-    if (keywords.isEmpty()) return null
-    val haystack = " ${normalizeForMatch(item.title)} " +
-        "${normalizeForMatch(item.summary)} "
-    return keywords.firstOrNull { keyword ->
-        val needle = normalizeForMatch(keyword)
-        needle.isNotBlank() && haystack.contains(" $needle ")
-    }
-}
+fun matchedKeyword(item: NewsItem, keywords: List<String>): String? =
+    KeywordMatcher(keywords).match(item)
+
+private val COMBINING_MARKS_REGEX = Regex("\\p{M}+")
+private val NON_ALNUM_REGEX = Regex("[^a-z0-9]+")
+private val NON_WORD_REGEX = Regex("[^\\p{L}\\p{N}]+")
 
 private const val MAX_COMPARE_GROUPS = 120
 private const val MAX_WINDOW_MILLIS = 36L * 60 * 60 * 1000

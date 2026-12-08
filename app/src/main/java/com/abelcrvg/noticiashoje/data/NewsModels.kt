@@ -115,7 +115,9 @@ data class SourceOutcome(
     val items: List<NewsItem>,
     /** Falha já classificada em pt-BR; null quando a fonte carregou. */
     val failure: SourceFailure? = null,
-    val usedFallback: Boolean = false
+    val usedFallback: Boolean = false,
+    /** Quando esta fonte terminou de responder na varredura. */
+    val fetchedAtMillis: Long = 0L
 )
 
 data class NewsResult(

@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ColorScheme
@@ -178,6 +179,9 @@ import com.abelcrvg.noticiashoje.data.SearchHistoryStore
 import com.abelcrvg.noticiashoje.data.SearchPeriod
 import com.abelcrvg.noticiashoje.data.SearchPeriodFilter
 import com.abelcrvg.noticiashoje.data.SettingsStore
+import com.abelcrvg.noticiashoje.data.SourceHealth
+import com.abelcrvg.noticiashoje.data.SourceHealthStatus
+import com.abelcrvg.noticiashoje.data.SourceHealthStore
 import com.abelcrvg.noticiashoje.data.SpeechState
 import com.abelcrvg.noticiashoje.data.ThemeMode
 import com.abelcrvg.noticiashoje.data.TranslationCacheStore
@@ -534,7 +538,8 @@ private data class InitialData(
     val saved: List<NewsItem>,
     val readItems: List<NewsItem>,
     val keywords: List<String>,
-    val downloadedLinks: Set<String>
+    val downloadedLinks: Set<String>,
+    val sourceHealth: List<SourceHealth>
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -553,6 +558,7 @@ private fun NoticiasHojeApp(
     val keywordAlertStore = remember { KeywordAlertStore(context) }
     val offlineStore = remember { OfflineArticleStore(context) }
     val positionStore = remember { PositionStore(context) }
+    val sourceHealthStore = remember { SourceHealthStore(context) }
     val articleRepository = remember { ArticleRepository() }
     val scope = rememberCoroutineScope()
 
@@ -578,6 +584,7 @@ private fun NoticiasHojeApp(
     var keywords by remember { mutableStateOf<List<String>>(emptyList()) }
     var followingOnly by remember { mutableStateOf(false) }
     var downloadedLinks by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var sourceHealth by remember { mutableStateOf<List<SourceHealth>>(emptyList()) }
 
     // Posição da lista principal restaurada ao reabrir o app.
     val initialFeedPosition = remember { positionStore.loadFeedPosition() }
@@ -656,6 +663,9 @@ private fun NoticiasHojeApp(
                     }
                 )
                 result = updated
+                sourceHealth = withContext(Dispatchers.IO) {
+                    sourceHealthStore.load()
+                }
                 if (!updated.fromCache) {
                     checkKeywordAlerts(updated, keywordsSnapshot, alertsEnabled)
                 }
@@ -698,7 +708,8 @@ private fun NoticiasHojeApp(
                 saved = savedStore.load(),
                 readItems = readStore.load(),
                 keywords = keywordStore.load(),
-                downloadedLinks = offlineStore.downloadedLinks()
+                downloadedLinks = offlineStore.downloadedLinks(),
+                sourceHealth = sourceHealthStore.load()
             )
         }
         customSources = loaded.customSources
@@ -707,6 +718,7 @@ private fun NoticiasHojeApp(
         readItems = loaded.readItems
         keywords = loaded.keywords
         downloadedLinks = loaded.downloadedLinks
+        sourceHealth = loaded.sourceHealth
         initialDataLoaded = true
         loading = loaded.cachedResult == null
         refresh(
@@ -808,6 +820,9 @@ private fun NoticiasHojeApp(
 
     val savedLinks = remember(saved) { saved.map { it.link }.toSet() }
     val readLinks = remember(readItems) { readItems.map { it.link }.toSet() }
+    val feedCountsBySource = remember(result) {
+        result?.items.orEmpty().groupingBy { it.sourceName }.eachCount()
+    }
 
     BackHandler(enabled = selected != null) { selected = null }
 
@@ -933,7 +948,14 @@ private fun NoticiasHojeApp(
                     hideRead = settings.hideReadOnHome,
                     onHideReadChange = { hide ->
                         handleSettingsChange(settings.copy(hideReadOnHome = hide))
-                    }
+                    },
+                    textOnly = settings.textOnlyMode,
+                    onTextOnlyChange = { textOnly ->
+                        handleSettingsChange(
+                            settings.copy(textOnlyMode = textOnly)
+                        )
+                    },
+                    onOpenSourceHealth = { tab = AppTab.CONFIGURACOES }
                 )
 
                 tab == AppTab.LER_MAIS_TARDE -> SavedListScreen(
@@ -946,7 +968,8 @@ private fun NoticiasHojeApp(
                     onMarkUnread = ::markUnread,
                     onOpen = ::open,
                     downloadedLinks = downloadedLinks,
-                    keywords = keywords
+                    keywords = keywords,
+                    textOnly = settings.textOnlyMode
                 )
 
                 tab == AppTab.LIDAS -> SavedListScreen(
@@ -959,7 +982,8 @@ private fun NoticiasHojeApp(
                     onMarkUnread = ::markUnread,
                     onOpen = ::open,
                     downloadedLinks = downloadedLinks,
-                    keywords = keywords
+                    keywords = keywords,
+                    textOnly = settings.textOnlyMode
                 )
 
                 else -> SettingsScreen(
@@ -968,7 +992,12 @@ private fun NoticiasHojeApp(
                     customSources = customSources,
                     onCustomSourcesChange = ::updateCustomSources,
                     keywords = keywords,
-                    onKeywordsChange = ::updateKeywords
+                    onKeywordsChange = ::updateKeywords,
+                    sourceNames = activeSourceNames,
+                    sourceHealth = sourceHealth,
+                    feedCountsBySource = feedCountsBySource,
+                    refreshing = refreshing || loading,
+                    onRefreshSources = { refresh(force = true) }
                 )
             }
         }
@@ -1232,7 +1261,10 @@ private fun HomeScreen(
     refreshProgress: RefreshProgress? = null,
     initialVisibleCount: Int = 60,
     hideRead: Boolean = false,
-    onHideReadChange: (Boolean) -> Unit = {}
+    onHideReadChange: (Boolean) -> Unit = {},
+    textOnly: Boolean = false,
+    onTextOnlyChange: (Boolean) -> Unit = {},
+    onOpenSourceHealth: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -1418,6 +1450,13 @@ private fun HomeScreen(
                     label = { Text("Ocultar lidas") }
                 )
             }
+            item(key = "filtro-so-texto") {
+                FilterChip(
+                    selected = textOnly,
+                    onClick = { onTextOnlyChange(!textOnly) },
+                    label = { Text("Só texto") }
+                )
+            }
             items(SearchPeriod.entries, key = { "periodo-${it.name}" }) { period ->
                 FilterChip(
                     selected = searchPeriod == period,
@@ -1541,12 +1580,16 @@ private fun HomeScreen(
                     if (!warning.isNullOrBlank()) {
                         item(key = "aviso-fontes", contentType = "aviso") {
                             Card(
+                                modifier = Modifier.clickable(
+                                    onClick = onOpenSourceHealth
+                                ),
                                 colors = CardDefaults.cardColors(
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer
                                 )
                             ) {
                                 Text(
-                                    text = warning,
+                                    text = "$warning Toque para ver a " +
+                                        "saúde das fontes.",
                                     modifier = Modifier.padding(12.dp),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -1589,7 +1632,8 @@ private fun HomeScreen(
                             onToggleSavedOther = onToggleSaved,
                             followedKeyword =
                                 currentDerived.followedKeywordByPrimary[item.link],
-                            isDownloaded = item.link in downloadedLinks
+                            isDownloaded = item.link in downloadedLinks,
+                            showImage = !textOnly
                         )
                     }
                     if (shownGroups.size < groups.size) {
@@ -1717,7 +1761,7 @@ private fun buildImageLoader(context: android.content.Context): ImageLoader {
             val request = chain.request().newBuilder()
                 .header(
                     "User-Agent",
-                    "NoticiasHoje/0.6.0 (prototipo Android; leitor nativo com atribuicao da fonte)"
+                    "NoticiasHoje/0.6.1 (prototipo Android; leitor nativo com atribuicao da fonte)"
                 )
                 .header(
                     "Accept",
@@ -1945,7 +1989,8 @@ private fun SavedListScreen(
     onMarkUnread: (NewsItem) -> Unit,
     onOpen: (NewsItem) -> Unit,
     downloadedLinks: Set<String> = emptySet(),
-    keywords: List<String> = emptyList()
+    keywords: List<String> = emptyList(),
+    textOnly: Boolean = false
 ) {
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -2009,7 +2054,8 @@ private fun SavedListScreen(
                 onMarkUnread = { onMarkUnread(item) },
                 onOpen = { onOpen(item) },
                 followedKeyword = followedByLink[item.link],
-                isDownloaded = item.link in downloadedLinks
+                isDownloaded = item.link in downloadedLinks,
+                showImage = !textOnly
             )
         }
     }
@@ -2032,7 +2078,8 @@ private fun NewsCard(
     onOpenOther: (NewsItem) -> Unit = {},
     onToggleSavedOther: (NewsItem) -> Unit = {},
     followedKeyword: String? = null,
-    isDownloaded: Boolean = false
+    isDownloaded: Boolean = false,
+    showImage: Boolean = true
 ) {
     var groupExpanded by remember(item.link) { mutableStateOf(false) }
     // Notícia lida fica em cinza: textos esmaecidos e imagem dessaturada.
@@ -2057,7 +2104,9 @@ private fun NewsCard(
         }
     ) {
         Column {
-            if (!item.imageUrl.isNullOrBlank()) {
+            // Modo só texto: nem compõe a imagem, então nada é baixado
+            // e o card não fica com espaço vazio.
+            if (showImage && !item.imageUrl.isNullOrBlank()) {
                 NewsImage(
                     url = item.imageUrl,
                     referer = item.link,
@@ -2263,7 +2312,12 @@ private fun SettingsScreen(
     customSources: List<CustomSource>,
     onCustomSourcesChange: (List<CustomSource>) -> Unit,
     keywords: List<String>,
-    onKeywordsChange: (List<String>) -> Unit
+    onKeywordsChange: (List<String>) -> Unit,
+    sourceNames: List<String> = NewsSources.all.map { it.name },
+    sourceHealth: List<SourceHealth> = emptyList(),
+    feedCountsBySource: Map<String, Int> = emptyMap(),
+    refreshing: Boolean = false,
+    onRefreshSources: () -> Unit = {}
 ) {
     var newKeyword by remember { mutableStateOf("") }
     var keywordError by remember { mutableStateOf<String?>(null) }
@@ -2529,6 +2583,38 @@ private fun SettingsScreen(
                 }
             )
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    "Modo só texto",
+                    style = MaterialTheme.typography.bodyLarge
+                )
+                Text(
+                    text = "Não baixa nem mostra imagens nos cards e no " +
+                        "leitor. Economiza dados e deixa o app mais leve.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Switch(
+                checked = settings.textOnlyMode,
+                onCheckedChange = { textOnly ->
+                    onSettingsChange(settings.copy(textOnlyMode = textOnly))
+                }
+            )
+        }
+
+        HorizontalDivider()
+        SourceHealthSection(
+            sourceNames = sourceNames,
+            sourceHealth = sourceHealth,
+            feedCountsBySource = feedCountsBySource,
+            refreshing = refreshing,
+            onRefresh = onRefreshSources
+        )
 
         HorizontalDivider()
         SettingsSectionTitle("Minhas fontes")
@@ -2633,6 +2719,151 @@ private fun SettingsScreen(
             }
         }
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * Saúde das fontes: último estado conhecido de cada fonte ativa
+ * (inclusive personalizadas), com problemas primeiro. Abrir a seção
+ * não dispara varredura; "Atualizar agora" reaproveita a atualização
+ * normal do feed.
+ */
+@Composable
+private fun SourceHealthSection(
+    sourceNames: List<String>,
+    sourceHealth: List<SourceHealth>,
+    feedCountsBySource: Map<String, Int>,
+    refreshing: Boolean,
+    onRefresh: () -> Unit
+) {
+    val healthByName = remember(sourceHealth) {
+        sourceHealth.associateBy { it.sourceName }
+    }
+    val rows = remember(sourceNames, healthByName) {
+        sourceNames.map { name ->
+            healthByName[name] ?: SourceHealth(sourceName = name)
+        }.sortedWith(
+            compareBy<SourceHealth> { health ->
+                when (health.status) {
+                    SourceHealthStatus.FAILED -> 0
+                    SourceHealthStatus.NOT_UPDATED -> 1
+                    SourceHealthStatus.FALLBACK -> 2
+                    SourceHealthStatus.OK -> 3
+                }
+            }.thenBy { sourceNames.indexOf(it.sourceName) }
+        )
+    }
+    val okCount = rows.count {
+        it.status == SourceHealthStatus.OK ||
+            it.status == SourceHealthStatus.FALLBACK
+    }
+    val failedCount = rows.count { it.status == SourceHealthStatus.FAILED }
+
+    SettingsSectionTitle("Saúde das fontes")
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = when {
+                rows.isEmpty() -> "Nenhuma fonte ativa."
+                failedCount > 0 ->
+                    "$okCount de ${rows.size} fontes atualizaram · " +
+                        "$failedCount com problema"
+                okCount == rows.size ->
+                    "${rows.size} de ${rows.size} fontes ok"
+                else -> "$okCount de ${rows.size} fontes atualizaram"
+            },
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        OutlinedButton(onClick = onRefresh, enabled = !refreshing) {
+            if (refreshing) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 2.dp
+                )
+                Text("  Atualizando…")
+            } else {
+                Icon(
+                    Icons.Filled.Refresh,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Text("  Atualizar agora")
+            }
+        }
+    }
+    rows.forEach { health ->
+        val statusText = when (health.status) {
+            SourceHealthStatus.OK -> "Ok"
+            SourceHealthStatus.FALLBACK -> "Via fonte alternativa"
+            SourceHealthStatus.FAILED -> "Falhou"
+            SourceHealthStatus.NOT_UPDATED -> "Ainda não atualizou"
+        }
+        val statusColor = when (health.status) {
+            SourceHealthStatus.OK -> MaterialTheme.colorScheme.primary
+            SourceHealthStatus.FALLBACK -> MaterialTheme.colorScheme.tertiary
+            SourceHealthStatus.FAILED -> MaterialTheme.colorScheme.error
+            SourceHealthStatus.NOT_UPDATED ->
+                MaterialTheme.colorScheme.onSurfaceVariant
+        }
+        val feedCount = feedCountsBySource[health.sourceName] ?: 0
+        val countsText = if (health.fetchedItemCount != null) {
+            "Trouxe ${health.fetchedItemCount} na última varredura · " +
+                "$feedCount no feed"
+        } else {
+            "$feedCount no feed"
+        }
+        val successText = health.lastSuccessAtMillis?.let { millis ->
+            formatTime(millis, verified = true)?.let { "Último sucesso $it" }
+        }
+        val attemptText = if (
+            health.status == SourceHealthStatus.FAILED
+        ) {
+            health.lastAttemptAtMillis?.let { millis ->
+                formatTime(millis, verified = true)
+                    ?.let { "Tentativa $it" }
+            }
+        } else {
+            null
+        }
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SourceNameLabel(
+                        sourceName = health.sourceName,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Spacer(Modifier.weight(1f))
+                    Text(
+                        text = statusText,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = statusColor
+                    )
+                }
+                Text(
+                    text = listOfNotNull(countsText, successText, attemptText)
+                        .joinToString(" • "),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (health.status == SourceHealthStatus.FAILED &&
+                    !health.failureMessage.isNullOrBlank()
+                ) {
+                    Text(
+                        text = health.failureMessage,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        }
     }
 }
 
@@ -2833,6 +3064,15 @@ private fun ArticleReader(
     var translateError by remember(item.link) { mutableStateOf<String?>(null) }
 
     val displayed = if (showingTranslated) translated ?: content else content
+    // Modo só texto: blocos de imagem (e legendas) nem entram na lista,
+    // então nada é baixado e não sobra espaço vazio entre parágrafos.
+    val displayedBlocks = remember(displayed, settings.textOnlyMode) {
+        if (settings.textOnlyMode) {
+            displayed.blocks.filterNot { it is ArticleBlock.Image }
+        } else {
+            displayed.blocks
+        }
+    }
     // Resumo/tempo/idioma varrem o texto inteiro: background, não a
     // composição. Enquanto calcula, o cabeçalho já aparece.
     var english by remember(item.link) { mutableStateOf(false) }
@@ -2899,7 +3139,7 @@ private fun ArticleReader(
     // Restaura onde parou, pela fração lida (vale mesmo se o tamanho da
     // fonte tiver mudado desde a última leitura).
     var positionRestored by remember(item.link) { mutableStateOf(false) }
-    LaunchedEffect(item.link, initialFraction, displayed.blocks.size) {
+    LaunchedEffect(item.link, initialFraction, displayedBlocks.size) {
         if (!positionRestored) {
             val totalItems = snapshotFlow {
                 listState.layoutInfo.totalItemsCount
@@ -3099,7 +3339,7 @@ private fun ArticleReader(
             }
           }
 
-            if (!displayed.imageUrl.isNullOrBlank()) {
+            if (!settings.textOnlyMode && !displayed.imageUrl.isNullOrBlank()) {
               item(key = "imagem-principal", contentType = "imagem") {
                 Column {
                     NewsImage(
@@ -3121,7 +3361,7 @@ private fun ArticleReader(
             }
 
             itemsIndexed(
-                displayed.blocks,
+                displayedBlocks,
                 key = { index, block ->
                     "bloco-$index-${block::class.simpleName}"
                 },
@@ -3204,9 +3444,11 @@ private fun ReaderProgressBar(listState: LazyListState) {
 }
 
 /**
- * Ouvir a notícia: lê título + texto exibido (inclusive traduzido) com
- * a voz pt-BR do aparelho. Pausar guarda o bloco atual; parar volta ao
- * início; sair do leitor ou trocar o texto exibido interrompe a fala.
+ * Ouvir a notícia: botão discreto recolhido que expande um painel
+ * compacto. Lê título + texto exibido (inclusive traduzido) com a voz
+ * pt-BR do aparelho. Pausar guarda o bloco atual; parar volta ao início;
+ * sair do leitor ou trocar o texto exibido interrompe a fala. Falando ou
+ * pausado, os controles rápidos continuam visíveis fora do painel.
  * Velocidade de 0,75x a 1,5x, persistente nas configurações.
  */
 @Composable
@@ -3223,6 +3465,8 @@ private fun SpeechControls(
         mutableStateOf<String?>(null)
     }
     var rate by remember { mutableStateOf(settings.speechRate) }
+    // Recolhido ao abrir a notícia: só o botão discreto "Ouvir" aparece.
+    var expanded by remember(content.originalUrl) { mutableStateOf(false) }
     val speaker = remember(content.originalUrl) {
         ArticleSpeaker(context) { state, message ->
             speechState = state
@@ -3239,102 +3483,182 @@ private fun SpeechControls(
         onDispose { speaker.shutdown() }
     }
 
-    Card(
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        )
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+    val active = speechState == SpeechState.SPEAKING ||
+        speechState == SpeechState.PAUSED ||
+        speechState == SpeechState.PREPARING
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                when (speechState) {
-                    SpeechState.SPEAKING -> Button(onClick = { speaker.pause() }) {
-                        Icon(
-                            Icons.Filled.Pause,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("  Pausar")
+            OutlinedButton(onClick = { expanded = !expanded }) {
+                Icon(
+                    Icons.Filled.VolumeUp,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    when (speechState) {
+                        SpeechState.SPEAKING -> "  Ouvindo"
+                        SpeechState.PAUSED -> "  Pausado"
+                        SpeechState.PREPARING -> "  Preparando voz…"
+                        else -> "  Ouvir"
                     }
-
-                    SpeechState.PAUSED -> Button(
-                        onClick = { speaker.resume(rate) }
-                    ) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("  Continuar")
-                    }
-
-                    SpeechState.PREPARING -> Button(
-                        onClick = {},
-                        enabled = false
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Text("  Preparando voz…")
-                    }
-
-                    else -> Button(onClick = { speaker.speak(content, rate) }) {
-                        Icon(
-                            Icons.Filled.PlayArrow,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Text("  Ouvir a notícia")
-                    }
-                }
-                if (speechState == SpeechState.SPEAKING ||
-                    speechState == SpeechState.PAUSED ||
-                    speechState == SpeechState.PREPARING
+                )
+                Icon(
+                    imageVector = if (expanded) {
+                        Icons.Filled.ExpandLess
+                    } else {
+                        Icons.Filled.ExpandMore
+                    },
+                    contentDescription = if (expanded) {
+                        "Recolher controles de voz"
+                    } else {
+                        "Expandir controles de voz"
+                    },
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            // Falando/pausado, pausar/continuar e parar ficam visíveis
+            // mesmo com o painel recolhido.
+            if (active) {
+                IconButton(
+                    onClick = {
+                        when (speechState) {
+                            SpeechState.SPEAKING -> speaker.pause()
+                            SpeechState.PAUSED -> speaker.resume(rate)
+                            else -> Unit
+                        }
+                    },
+                    enabled = speechState != SpeechState.PREPARING
                 ) {
-                    OutlinedButton(onClick = { speaker.stop() }) {
-                        Icon(
-                            Icons.Filled.Stop,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                    Icon(
+                        imageVector = if (speechState == SpeechState.PAUSED) {
+                            Icons.Filled.PlayArrow
+                        } else {
+                            Icons.Filled.Pause
+                        },
+                        contentDescription = if (
+                            speechState == SpeechState.PAUSED
+                        ) {
+                            "Continuar leitura em voz alta"
+                        } else {
+                            "Pausar leitura em voz alta"
+                        }
+                    )
+                }
+                IconButton(onClick = { speaker.stop() }) {
+                    Icon(
+                        Icons.Filled.Stop,
+                        contentDescription = "Parar leitura em voz alta"
+                    )
+                }
+            }
+        }
+        if (expanded) {
+            Card(
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        when (speechState) {
+                            SpeechState.SPEAKING -> Button(
+                                onClick = { speaker.pause() }
+                            ) {
+                                Icon(
+                                    Icons.Filled.Pause,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text("  Pausar")
+                            }
+
+                            SpeechState.PAUSED -> Button(
+                                onClick = { speaker.resume(rate) }
+                            ) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text("  Continuar")
+                            }
+
+                            SpeechState.PREPARING -> Button(
+                                onClick = {},
+                                enabled = false
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Text("  Preparando voz…")
+                            }
+
+                            else -> Button(
+                                onClick = { speaker.speak(content, rate) }
+                            ) {
+                                Icon(
+                                    Icons.Filled.PlayArrow,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text("  Ouvir a notícia")
+                            }
+                        }
+                        if (active) {
+                            OutlinedButton(onClick = { speaker.stop() }) {
+                                Icon(
+                                    Icons.Filled.Stop,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text("  Parar")
+                            }
+                        }
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Velocidade: " + String.format(
+                                Locale("pt", "BR"), "%.2fx", rate
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text("  Parar")
+                        Slider(
+                            value = rate,
+                            onValueChange = { value ->
+                                rate = value
+                                speaker.setRate(value)
+                            },
+                            onValueChangeFinished = {
+                                onSettingsChange(
+                                    settings.copy(speechRate = rate)
+                                )
+                            },
+                            valueRange = ArticleSpeaker.MIN_RATE..
+                                ArticleSpeaker.MAX_RATE,
+                            steps = 14,
+                            modifier = Modifier.weight(1f)
+                        )
                     }
                 }
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = "Velocidade: " +
-                        String.format(Locale("pt", "BR"), "%.2fx", rate),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Slider(
-                    value = rate,
-                    onValueChange = { value ->
-                        rate = value
-                        speaker.setRate(value)
-                    },
-                    onValueChangeFinished = {
-                        onSettingsChange(settings.copy(speechRate = rate))
-                    },
-                    valueRange = ArticleSpeaker.MIN_RATE..ArticleSpeaker.MAX_RATE,
-                    steps = 14,
-                    modifier = Modifier.weight(1f)
-                )
-            }
-            speechError?.let { error ->
-                Text(
-                    text = error,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
-                )
-            }
+        }
+        speechError?.let { error ->
+            Text(
+                text = error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error
+            )
         }
     }
 }

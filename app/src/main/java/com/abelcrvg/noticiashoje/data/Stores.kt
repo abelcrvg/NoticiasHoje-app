@@ -41,7 +41,9 @@ data class AppSettings(
     /** Notifica notícia nova que casa com palavra seguida. */
     val keywordAlertsEnabled: Boolean = false,
     /** Velocidade da leitura em voz alta (0,75x a 1,5x). */
-    val speechRate: Float = 1.0f
+    val speechRate: Float = 1.0f,
+    /** Não baixa nem mostra imagens, para economizar dados. */
+    val textOnlyMode: Boolean = false
 )
 
 class SettingsStore(context: Context) {
@@ -62,7 +64,8 @@ class SettingsStore(context: Context) {
         hideReadOnHome = prefs.getBoolean(KEY_HIDE_READ, false),
         keywordAlertsEnabled = prefs.getBoolean(KEY_KEYWORD_ALERTS, false),
         speechRate = prefs.getFloat(KEY_SPEECH_RATE, 1.0f)
-            .coerceIn(MIN_SPEECH_RATE, MAX_SPEECH_RATE)
+            .coerceIn(MIN_SPEECH_RATE, MAX_SPEECH_RATE),
+        textOnlyMode = prefs.getBoolean(KEY_TEXT_ONLY, false)
     )
 
     fun save(settings: AppSettings) {
@@ -77,6 +80,7 @@ class SettingsStore(context: Context) {
                 KEY_SPEECH_RATE,
                 settings.speechRate.coerceIn(MIN_SPEECH_RATE, MAX_SPEECH_RATE)
             )
+            .putBoolean(KEY_TEXT_ONLY, settings.textOnlyMode)
             .apply()
     }
 
@@ -92,6 +96,108 @@ class SettingsStore(context: Context) {
         private const val KEY_HIDE_READ = "ocultar_lidas_inicio"
         private const val KEY_KEYWORD_ALERTS = "alertas_palavras_seguidas"
         private const val KEY_SPEECH_RATE = "velocidade_voz"
+        private const val KEY_TEXT_ONLY = "modo_so_texto"
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Saúde das fontes (último resultado conhecido de cada varredura)
+// ---------------------------------------------------------------------------
+
+enum class SourceHealthStatus {
+    OK,
+    FALLBACK,
+    FAILED,
+    NOT_UPDATED
+}
+
+data class SourceHealth(
+    val sourceName: String,
+    val status: SourceHealthStatus = SourceHealthStatus.NOT_UPDATED,
+    /** Itens trazidos pela última varredura; null se nunca varreu. */
+    val fetchedItemCount: Int? = null,
+    val lastAttemptAtMillis: Long? = null,
+    val lastSuccessAtMillis: Long? = null,
+    /** Mensagem já classificada em pt-BR, sem texto técnico cru. */
+    val failureMessage: String? = null
+)
+
+/**
+ * Persiste o último estado conhecido de cada fonte para a tela de saúde
+ * continuar útil ao reabrir o app. Só é gravado ao fim de uma varredura
+ * real; abrir a tela ou usar o cache não inventa horário nem estado.
+ */
+class SourceHealthStore(context: Context) {
+    private val prefs = context.applicationContext
+        .getSharedPreferences("saude_fontes", Context.MODE_PRIVATE)
+
+    fun load(): List<SourceHealth> {
+        val raw = prefs.getString(KEY, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i ->
+                val obj = array.getJSONObject(i)
+                SourceHealth(
+                    sourceName = obj.optString("fonte"),
+                    status = runCatching {
+                        SourceHealthStatus.valueOf(obj.optString("estado"))
+                    }.getOrDefault(SourceHealthStatus.NOT_UPDATED),
+                    fetchedItemCount = obj.optInt("itens", -1)
+                        .takeIf { it >= 0 },
+                    lastAttemptAtMillis = obj.optLong("tentativa", 0L)
+                        .takeIf { it > 0 },
+                    lastSuccessAtMillis = obj.optLong("sucesso", 0L)
+                        .takeIf { it > 0 },
+                    failureMessage = obj.optString("erro")
+                        .takeIf { it.isNotBlank() }
+                )
+            }.filter { it.sourceName.isNotBlank() }
+        }.getOrDefault(emptyList())
+    }
+
+    /** Mescla os resultados de uma varredura concluída com o histórico. */
+    fun record(outcomes: List<SourceOutcome>) {
+        if (outcomes.isEmpty()) return
+        val byName = load().associateBy { it.sourceName }.toMutableMap()
+        val now = System.currentTimeMillis()
+        outcomes.forEach { outcome ->
+            val previous = byName[outcome.sourceName]
+            val attemptAt = outcome.fetchedAtMillis.takeIf { it > 0 } ?: now
+            val succeeded = outcome.failure == null
+            byName[outcome.sourceName] = SourceHealth(
+                sourceName = outcome.sourceName,
+                status = when {
+                    !succeeded -> SourceHealthStatus.FAILED
+                    outcome.usedFallback -> SourceHealthStatus.FALLBACK
+                    else -> SourceHealthStatus.OK
+                },
+                fetchedItemCount = outcome.items.size,
+                lastAttemptAtMillis = attemptAt,
+                lastSuccessAtMillis = if (succeeded) {
+                    attemptAt
+                } else {
+                    previous?.lastSuccessAtMillis
+                },
+                failureMessage = outcome.failure?.message
+            )
+        }
+        val array = JSONArray()
+        byName.values.forEach { health ->
+            array.put(
+                JSONObject()
+                    .put("fonte", health.sourceName)
+                    .put("estado", health.status.name)
+                    .put("itens", health.fetchedItemCount ?: -1)
+                    .put("tentativa", health.lastAttemptAtMillis ?: 0L)
+                    .put("sucesso", health.lastSuccessAtMillis ?: 0L)
+                    .put("erro", health.failureMessage.orEmpty())
+            )
+        }
+        prefs.edit().putString(KEY, array.toString()).apply()
+    }
+
+    private companion object {
+        const val KEY = "ultimo_estado"
     }
 }
 

@@ -260,12 +260,29 @@ Observações sobre as fontes novas:
   da tradução por artigo. A ação é destacada quando a matéria parece estar
   em inglês (domínio conhecido ou heurística de palavras), sem impedir a
   tradução manual nas demais.
-- **Ouvir a notícia**: botão no leitor lê título + texto exibido
-  (inclusive traduzido) em voz alta com o TextToSpeech do Android em
-  pt-BR, em blocos/frases curtos, com pausar/continuar/parar e
-  velocidade ajustável de 0,75x a 1,5x persistente. Sair do leitor,
-  trocar de notícia ou trocar o texto exibido para a fala. Sem voz
-  pt-BR instalada, mostra aviso claro. Sem permissão nova nem nuvem.
+- **Ouvir a notícia**: botão discreto "Ouvir" no leitor, recolhido ao
+  abrir a matéria, que expande um painel compacto com
+  ouvir/pausar/continuar/parar e velocidade ajustável de 0,75x a 1,5x
+  persistente. Falando ou pausado, pausar/continuar e parar continuam
+  visíveis fora do painel. Lê título + texto exibido (inclusive
+  traduzido) em voz alta com o TextToSpeech do Android em pt-BR, em
+  blocos/frases curtos. Sair do leitor, trocar de notícia ou trocar o
+  texto exibido para a fala. Sem voz pt-BR instalada, mostra aviso
+  claro. Sem permissão nova nem nuvem.
+- **Modo só texto**: interruptor persistente em Configurações e chip
+  rápido "Só texto" no Início. Ligado, não baixa nem mostra imagens
+  nos cards, no briefing e no leitor (principal e internas, com as
+  legendas), sem buracos no layout, para economizar dados e deixar o
+  app mais leve. Alternar não apaga o cache de imagens nem refaz a
+  varredura.
+- **Saúde das fontes**: seção em Configurações (o aviso de falha no
+  Início também leva para lá) com resumo "X de Y fontes ok" e, por
+  fonte ativa — inclusive personalizadas —, cor/nome, estado da última
+  varredura (ok, via fonte alternativa, falhou ou ainda não atualizou),
+  quantas notícias trouxe e quantas estão no feed, último sucesso e
+  erro em pt-BR quando falhar, com problemas primeiro. O último estado
+  conhecido fica salvo no aparelho; abrir a seção não atualiza nada, e
+  "Atualizar agora" reaproveita a atualização normal do feed.
 - **Resumo rápido** no topo do leitor: resumo extrativo local (sem IA
   externa), gerado dos parágrafos extraídos e recalculado sobre o texto
   exibido — funciona também no texto traduzido. Textos curtos não mostram

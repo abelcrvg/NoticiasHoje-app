@@ -35,6 +35,7 @@ import java.util.Locale
 class NewsRepository(context: Context) {
 
     private val cacheStore = FeedCacheStore(context)
+    private val sourceHealthStore = SourceHealthStore(context)
     private var memoryCache: NewsResult? = null
     private var memorySignature: String = ""
     private var memoryForceRefresh: Boolean = false
@@ -129,6 +130,9 @@ class NewsRepository(context: Context) {
             }
         }
 
+        // Saúde das fontes só com a varredura completa: resultado parcial
+        // ou cache fresco não viram "última atualização" de ninguém.
+        withContext(Dispatchers.IO) { sourceHealthStore.record(outcomes) }
         return withContext(Dispatchers.Default) {
             buildResult(
                 outcomes = outcomes,
@@ -173,7 +177,8 @@ class NewsRepository(context: Context) {
                         SourceOutcome(
                             sourceName = config.name,
                             items = emptyList(),
-                            failure = e.toSourceFailure()
+                            failure = e.toSourceFailure(),
+                            fetchedAtMillis = System.currentTimeMillis()
                         )
                     }
                 }
@@ -618,7 +623,11 @@ class NewsRepository(context: Context) {
                 alreadyCollected = homepageItems,
                 includeFallbackRss = true
             )
-            return SourceOutcome(config.name, homepageItems + supplementItems)
+            return SourceOutcome(
+                config.name,
+                homepageItems + supplementItems,
+                fetchedAtMillis = System.currentTimeMillis()
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -626,7 +635,12 @@ class NewsRepository(context: Context) {
         }
 
         if (config.fallbackRssUrl == null && config.supplements.isEmpty()) {
-            return SourceOutcome(config.name, emptyList(), failure = homepageFailure)
+            return SourceOutcome(
+                config.name,
+                emptyList(),
+                failure = homepageFailure,
+                fetchedAtMillis = System.currentTimeMillis()
+            )
         }
 
         // Homepage falhou: o RSS geral vira fallback (selo "via fonte
@@ -660,13 +674,15 @@ class NewsRepository(context: Context) {
                 items = emptyList(),
                 failure = fallbackFailure
                     ?.let { preferredFailure(homepageFailure, it) }
-                    ?: homepageFailure
+                    ?: homepageFailure,
+                fetchedAtMillis = System.currentTimeMillis()
             )
         }
         return SourceOutcome(
             sourceName = config.name,
             items = items,
-            usedFallback = true
+            usedFallback = true,
+            fetchedAtMillis = System.currentTimeMillis()
         )
     }
 

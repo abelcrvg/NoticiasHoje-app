@@ -2936,8 +2936,7 @@ private fun ReaderBlock(
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.Bold,
                             fontSize = (19 * scale).sp,
-                            lineHeight = (31 * scale).sp,
-                            portalLinkColor = portalLinkColor
+                            lineHeight = (31 * scale).sp
                         )
                         FormattedReaderText(
                             text = text,
@@ -2946,7 +2945,8 @@ private fun ReaderBlock(
                             style = MaterialTheme.typography.bodyLarge,
                             fontFamily = fontFamily,
                             fontSize = (19 * scale).sp,
-                            lineHeight = (31 * scale).sp
+                            lineHeight = (31 * scale).sp,
+                            portalLinkColor = portalLinkColor
                         )
                     }
                 }

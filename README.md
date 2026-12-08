@@ -164,7 +164,29 @@ Observações sobre as fontes novas:
   nas primeiras 24h; depois, data/hora no fuso do aparelho).
 - Filtro por categoria (Geral, Esportes, Brasil, Mundo, Tecnologia, Jogos)
   e por fonte, com a contagem de notícias de cada fonte no próprio filtro.
-- Busca por texto no título, resumo e fonte.
+- **Briefing do dia** no topo do Início (sem busca/filtros ativos):
+  cerca de 10 notícias mais importantes do feed atual, agrupadas por
+  editoria (Brasil, Geral, Mundo, Esportes, Tecnologia e Jogos).
+  Critério local e transparente: destaque na página inicial, mesma
+  história em várias fontes, recência só com horário verificado,
+  palavra seguida e diversidade de fontes/editorias. Tocar abre no
+  leitor nativo, lida aparece em cinza (e some se "Ocultar lidas"
+  estiver ligado) e o briefing acompanha o feed, inclusive offline.
+- **Busca avançada**: texto ignorando acentos em título, resumo e
+  fonte (várias palavras exigem todas presentes), filtros por período
+  (últimas 6h, hoje, ontem ou tudo — só entra notícia com horário de
+  publicação verificado; sem horário confirmado, aparece em "Tudo"),
+  fonte, categoria e só não lidas, respeitando agrupamento e lidas em
+  cinza. Histórico de buscas recentes persistente (até 12, sem
+  duplicar), tocável para repetir e limpável.
+- **Cor de marca por fonte**: cada fonte conhecida tem sua cor
+  característica (G1 vermelho, UOL laranja, CNN Brasil e BBC News
+  Brasil vermelhos, Agência Brasil azul, ge verde, Tecnoblog,
+  Canaltech e TecMundo azuis, IGN Brasil vermelho, GameVicio laranja
+  e Voxel roxo), usada no nome da fonte nos cards, no briefing, no
+  filtro de fontes e no cabeçalho do leitor, com ajuste de contraste
+  para os temas claro/escuro e paletas. Notícia lida continua em
+  cinza e fonte personalizada usa a cor primária do app.
 - Atualização manual (botão no topo) com até 4 fontes buscadas em
   paralelo (homepage e complementos de cada portal continuam em
   sequência e espaçados), progresso "X de Y fontes" na tela e lista
@@ -200,7 +222,10 @@ Observações sobre as fontes novas:
   trechos formatados são guardados como intervalos junto ao texto puro
   (resumo, busca e tradução continuam usando o texto puro) e vão junto
   no ler mais tarde offline; artigos antigos salvos sem formatação
-  continuam abrindo. A cor do site é ajustada só quando ficaria ilegível
+  continuam abrindo. Frase com link dentro do texto aparece na cor de
+  link característica do portal (ex.: vermelho no G1), mesmo sem cor
+  inline no HTML; cor explícita do site manda, e o sublinhado/toque
+  abrindo no navegador é mantido com contraste legível. A cor do site é ajustada só quando ficaria ilegível
   no tema claro/escuro atual. No texto traduzido, a formatação inline é
   omitida em vez de cair em trechos errados.
 - Menu inferior com abas **Início**, **Ler mais tarde**, **Lidas** e
@@ -226,6 +251,12 @@ Observações sobre as fontes novas:
   da tradução por artigo. A ação é destacada quando a matéria parece estar
   em inglês (domínio conhecido ou heurística de palavras), sem impedir a
   tradução manual nas demais.
+- **Ouvir a notícia**: botão no leitor lê título + texto exibido
+  (inclusive traduzido) em voz alta com o TextToSpeech do Android em
+  pt-BR, em blocos/frases curtos, com pausar/continuar/parar e
+  velocidade ajustável de 0,75x a 1,5x persistente. Sair do leitor,
+  trocar de notícia ou trocar o texto exibido para a fala. Sem voz
+  pt-BR instalada, mostra aviso claro. Sem permissão nova nem nuvem.
 - **Resumo rápido** no topo do leitor: resumo extrativo local (sem IA
   externa), gerado dos parágrafos extraídos e recalculado sobre o texto
   exibido — funciona também no texto traduzido. Textos curtos não mostram
@@ -312,12 +343,16 @@ app/src/main/java/com/abelcrvg/noticiashoje/
     ├── ArticleTranslator.kt # tradução ML Kit no aparelho + detecção de inglês
     ├── ArticleSummary.kt    # resumo extrativo local + tempo de leitura
     ├── NewsGrouping.kt      # agrupamento entre fontes + palavras seguidas
+    ├── Briefing.kt          # briefing do dia por editoria
+    ├── SearchFilters.kt     # busca avançada: período e texto sem acentos
+    ├── ArticleSpeech.kt     # ouvir a notícia (TextToSpeech pt-BR)
+    ├── SourceColors.kt      # cor de marca e cor de link por fonte
     ├── KeywordAlerts.kt     # notificação agregada de palavras seguidas
     ├── NetworkErrors.kt     # classificação de erros de rede em pt-BR
     ├── ImageSelection.kt    # foto certa: anti-recomendadas/repetidas
     ├── Stores.kt            # configurações, fontes personalizadas, cache,
     │                        # ler mais tarde/offline, lidas, palavras,
-    │                        # posições de rolagem, cache de traduções
+    │                        # histórico de buscas, posições, traduções
     └── NewsRepository.kt    # cache persistente, mesclagem, ordenação
 ```
 

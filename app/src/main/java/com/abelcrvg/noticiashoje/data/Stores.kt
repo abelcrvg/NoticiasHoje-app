@@ -39,7 +39,9 @@ data class AppSettings(
     /** Esconde notícias já lidas da tela inicial (histórico continua). */
     val hideReadOnHome: Boolean = false,
     /** Notifica notícia nova que casa com palavra seguida. */
-    val keywordAlertsEnabled: Boolean = false
+    val keywordAlertsEnabled: Boolean = false,
+    /** Velocidade da leitura em voz alta (0,75x a 1,5x). */
+    val speechRate: Float = 1.0f
 )
 
 class SettingsStore(context: Context) {
@@ -58,7 +60,9 @@ class SettingsStore(context: Context) {
         }.getOrDefault(ReaderFont.SANS),
         readerFontScale = prefs.getFloat(KEY_SCALE, 1.0f).coerceIn(MIN_SCALE, MAX_SCALE),
         hideReadOnHome = prefs.getBoolean(KEY_HIDE_READ, false),
-        keywordAlertsEnabled = prefs.getBoolean(KEY_KEYWORD_ALERTS, false)
+        keywordAlertsEnabled = prefs.getBoolean(KEY_KEYWORD_ALERTS, false),
+        speechRate = prefs.getFloat(KEY_SPEECH_RATE, 1.0f)
+            .coerceIn(MIN_SPEECH_RATE, MAX_SPEECH_RATE)
     )
 
     fun save(settings: AppSettings) {
@@ -69,18 +73,25 @@ class SettingsStore(context: Context) {
             .putFloat(KEY_SCALE, settings.readerFontScale.coerceIn(MIN_SCALE, MAX_SCALE))
             .putBoolean(KEY_HIDE_READ, settings.hideReadOnHome)
             .putBoolean(KEY_KEYWORD_ALERTS, settings.keywordAlertsEnabled)
+            .putFloat(
+                KEY_SPEECH_RATE,
+                settings.speechRate.coerceIn(MIN_SPEECH_RATE, MAX_SPEECH_RATE)
+            )
             .apply()
     }
 
     companion object {
         const val MIN_SCALE = 0.85f
         const val MAX_SCALE = 1.5f
+        const val MIN_SPEECH_RATE = 0.75f
+        const val MAX_SPEECH_RATE = 1.5f
         private const val KEY_THEME = "tema"
         private const val KEY_PALETTE = "paleta_cor"
         private const val KEY_FONT = "fonte_leitor"
         private const val KEY_SCALE = "tamanho_leitor"
         private const val KEY_HIDE_READ = "ocultar_lidas_inicio"
         private const val KEY_KEYWORD_ALERTS = "alertas_palavras_seguidas"
+        private const val KEY_SPEECH_RATE = "velocidade_voz"
     }
 }
 
@@ -553,6 +564,57 @@ internal fun articleContentFromJson(obj: JSONObject): ArticleContent {
         originalUrl = obj.optString("originalUrl"),
         note = obj.optString("note").takeIf { it.isNotBlank() }
     )
+}
+
+// ---------------------------------------------------------------------------
+// Histórico de buscas recentes
+// ---------------------------------------------------------------------------
+
+/**
+ * Buscas recentes da tela inicial, da mais nova para a mais antiga, sem
+ * duplicar (comparação ignorando acentos e maiúsculas). Tocar numa
+ * busca do histórico repete a busca; dá para limpar tudo.
+ */
+class SearchHistoryStore(context: Context) {
+    private val prefs =
+        context.applicationContext.getSharedPreferences("historico_buscas", Context.MODE_PRIVATE)
+
+    fun load(): List<String> {
+        val raw = prefs.getString(KEY, null) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            List(array.length()) { i -> array.optString(i) }
+                .filter { it.isNotBlank() }
+                .distinctBy { normalizeForMatch(it) }
+                .take(MAX_ENTRIES)
+        }.getOrDefault(emptyList())
+    }
+
+    /** Registra a busca no topo do histórico e devolve a lista nova. */
+    fun add(query: String): List<String> {
+        val clean = query.trim().replace(Regex("\\s+"), " ")
+        if (clean.length < 2) return load()
+        val updated = (listOf(clean) + load().filterNot {
+            normalizeForMatch(it) == normalizeForMatch(clean)
+        }).take(MAX_ENTRIES)
+        save(updated)
+        return updated
+    }
+
+    fun clear() {
+        prefs.edit().remove(KEY).apply()
+    }
+
+    private fun save(entries: List<String>) {
+        val array = JSONArray()
+        entries.forEach { array.put(it) }
+        prefs.edit().putString(KEY, array.toString()).apply()
+    }
+
+    companion object {
+        const val MAX_ENTRIES = 12
+        private const val KEY = "buscas"
+    }
 }
 
 // ---------------------------------------------------------------------------

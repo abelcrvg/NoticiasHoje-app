@@ -2889,6 +2889,12 @@ private fun ArticleReader(
     // Antes, uma Column com rolagem compunha a matéria inteira de uma vez
     // e travava ao abrir/rolar texto longo.
     val listState = rememberLazyListState()
+    val surfaceColor = MaterialTheme.colorScheme.surface
+    val portalLinkColor = remember(displayed.sourceName, surfaceColor) {
+        sourceLinkColorArgb(displayed.sourceName)?.let {
+            readableSiteColor(Color(it), surfaceColor)
+        }
+    }
 
     // Restaura onde parou, pela fração lida (vale mesmo se o tamanho da
     // fonte tiver mudado desde a última leitura).
@@ -3114,12 +3120,6 @@ private fun ArticleReader(
               }
             }
 
-            val surfaceColor = MaterialTheme.colorScheme.surface
-            val portalLinkColor = remember(displayed.sourceName, surfaceColor) {
-                sourceLinkColorArgb(displayed.sourceName)?.let {
-                    readableSiteColor(Color(it), surfaceColor)
-                }
-            }
             itemsIndexed(
                 displayed.blocks,
                 key = { index, block ->

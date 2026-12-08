@@ -36,7 +36,10 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.6.3 (prototipo Android; leitor nativo com atribuicao da fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.6.4 (prototipo Android; leitor nativo com atribuicao da fonte)"
+
+/** Corpo baixado e URL final depois dos redirecionamentos HTTP. */
+internal data class HttpGetResult(val body: String, val finalUrl: String)
 
 internal fun httpGet(
     url: String,
@@ -44,7 +47,17 @@ internal fun httpGet(
     maxBytes: Int? = null,
     connectTimeoutMillis: Int = 10_000,
     readTimeoutMillis: Int = 12_000
-): String {
+): String = httpGetWithFinalUrl(
+    url, accept, maxBytes, connectTimeoutMillis, readTimeoutMillis
+).body
+
+internal fun httpGetWithFinalUrl(
+    url: String,
+    accept: String,
+    maxBytes: Int? = null,
+    connectTimeoutMillis: Int = 10_000,
+    readTimeoutMillis: Int = 12_000
+): HttpGetResult {
     val connection = (URL(url).openConnection() as HttpURLConnection).apply {
         connectTimeout = connectTimeoutMillis
         readTimeout = readTimeoutMillis
@@ -60,7 +73,9 @@ internal fun httpGet(
         }
         val charset = connection.contentType
             ?.substringAfter("charset=", "")
+            ?.substringBefore(';')
             ?.trim()
+            ?.trim('"', '\'')
             ?.takeIf { it.isNotEmpty() }
             ?.let { runCatching { Charset.forName(it) }.getOrNull() }
             ?: Charsets.UTF_8
@@ -80,7 +95,13 @@ internal fun httpGet(
                 output.toByteArray()
             }
         }
-        return String(bytes, charset)
+        return HttpGetResult(
+            body = String(bytes, charset),
+            // Link de redirecionamento (ex.: Google News RSS) precisa
+            // virar a URL do portal para a extração usar a base certa.
+            finalUrl = connection.url?.toString()?.takeIf { it.startsWith("http") }
+                ?: url
+        )
     } finally {
         connection.disconnect()
     }

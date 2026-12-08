@@ -354,7 +354,13 @@ Observações sobre as fontes novas:
   ao rolar (todos os itens continuam acessíveis), o leitor é uma
   LazyColumn de blocos com barra de progresso isolada, cache/listas/
   posições são lidos e gravados fora da thread principal e a posição de
-  rolagem só é salva quando a rolagem assenta.
+  rolagem só é salva quando a rolagem assenta. A cor por classe CSS é
+  indexada por classe/id/tag com teto de regras, para página com CSS
+  gigante não segurar a abertura da matéria; link de redirecionamento
+  do Google News é resolvido para a URL do portal antes da extração, e
+  a BBC junta os blocos `data-component` em ordem. Se o corpo completo
+  não extrair mas houver prévia pública, o leitor mostra título/resumo
+  com aviso e "Ver original", em vez de erro seco.
 
 ## Limites e cuidados
 

@@ -885,6 +885,7 @@ private fun NoticiasHojeApp(
                 current != null -> ReaderScreen(
                     item = current,
                     settings = settings,
+                    articleRepository = articleRepository,
                     onSettingsChange = ::handleSettingsChange,
                     isSaved = current.link in savedLinks,
                     onToggleSaved = { toggleSaved(current) },
@@ -1761,7 +1762,7 @@ private fun buildImageLoader(context: android.content.Context): ImageLoader {
             val request = chain.request().newBuilder()
                 .header(
                     "User-Agent",
-                    "NoticiasHoje/0.6.3 (prototipo Android; leitor nativo com atribuicao da fonte)"
+                    "NoticiasHoje/0.6.4 (prototipo Android; leitor nativo com atribuicao da fonte)"
                 )
                 .header(
                     "Accept",
@@ -2886,6 +2887,7 @@ private sealed interface ReaderState {
 private fun ReaderScreen(
     item: NewsItem,
     settings: AppSettings,
+    articleRepository: ArticleRepository,
     onSettingsChange: (AppSettings) -> Unit = {},
     isSaved: Boolean,
     onToggleSaved: () -> Unit,
@@ -2895,17 +2897,34 @@ private fun ReaderScreen(
     onContentLoaded: (ArticleContent) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val articleRepository = remember { ArticleRepository() }
     var retryKey by remember(item.link) { mutableStateOf(0) }
     var state by remember(item.link) { mutableStateOf<ReaderState>(ReaderState.Loading) }
     var initialFraction by remember(item.link) { mutableStateOf(0f) }
 
     LaunchedEffect(item.link, retryKey) {
-        initialFraction = initialFractionLoader()
+        // Falha ao ler posição/offline do aparelho não pode impedir a
+        // matéria de abrir: cai para o começo e busca na rede.
+        initialFraction = try {
+            initialFractionLoader()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            0f
+        }
         // Item baixado para ler mais tarde abre do aparelho, sem internet.
         // A leitura do artigo offline (JSON grande) roda fora da thread
         // principal, dentro do loader.
-        val offlineContent = if (retryKey == 0) offlineContentLoader() else null
+        val offlineContent = if (retryKey == 0) {
+            try {
+                offlineContentLoader()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+        } else {
+            null
+        }
         if (offlineContent != null) {
             state = ReaderState.Success(offlineContent)
             return@LaunchedEffect
@@ -2915,6 +2934,8 @@ private fun ReaderScreen(
             val content = articleRepository.load(item, forceRefresh = retryKey > 0)
             onContentLoaded(content)
             ReaderState.Success(content)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             ReaderState.Error(
                 // Só mensagens já preparadas em pt-BR pelo extrator; nunca

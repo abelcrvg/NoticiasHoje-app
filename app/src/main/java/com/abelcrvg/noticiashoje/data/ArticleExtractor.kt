@@ -114,7 +114,7 @@ class ArticleExtractionException(message: String) : Exception(message)
 class ArticleExtractor {
 
     suspend fun fetch(item: NewsItem): ArticleContent = withContext(Dispatchers.IO) {
-        val html = try {
+        val downloaded = try {
             fetchHtmlWithRetry(item.link)
         } catch (e: CancellationException) {
             throw e
@@ -125,19 +125,78 @@ class ArticleExtractor {
                     "${failure.message} Tente de novo ou abra o original."
             )
         }
-        extract(item, html)
+        // Complemento via Google News RSS entra com link de
+        // redirecionamento. Se o HTTP não redirecionar sozinho e a
+        // página intermediária declarar o canônico do portal, busca
+        // esse endereço público uma vez; sem isso a extração rodava
+        // sobre a página do Google e nenhuma matéria abria.
+        val canonical = canonicalArticleUrl(downloaded)
+        val resolved = if (canonical != null &&
+            canonicalUrl(canonical) != canonicalUrl(downloaded.finalUrl)
+        ) {
+            try {
+                fetchHtmlWithRetry(canonical)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                downloaded
+            }
+        } else {
+            downloaded
+        }
+        val effectiveItem = if (resolved.finalUrl.startsWith("http")) {
+            item.copy(link = resolved.finalUrl)
+        } else {
+            item
+        }
+        extract(effectiveItem, resolved.body)
+    }
+
+    /** Canônico declarado numa página intermediária de redirecionamento. */
+    private fun canonicalArticleUrl(downloaded: HttpGetResult): String? {
+        val host = runCatching {
+            URI(downloaded.finalUrl).host.orEmpty().lowercase()
+        }.getOrDefault("")
+        if (host != "news.google.com" && !host.endsWith(".news.google.com")) {
+            return null
+        }
+        val doc = Jsoup.parse(downloaded.body, downloaded.finalUrl)
+        val candidates = listOf(
+            doc.selectFirst("link[rel=canonical]")?.attr("href"),
+            doc.selectFirst("meta[property=og:url]")?.attr("content"),
+            doc.selectFirst("meta[http-equiv=refresh]")?.attr("content")
+                ?.substringAfter("url=", "")
+                ?.trim()
+                ?.trim('"', '\'')
+        )
+        return candidates.firstNotNullOfOrNull { raw ->
+            resolveUrl(downloaded.finalUrl, raw)?.takeIf { candidate ->
+                val candidateHost = runCatching {
+                    URI(candidate).host.orEmpty().lowercase()
+                }.getOrDefault("")
+                candidateHost.isNotBlank() &&
+                    candidateHost != "news.google.com" &&
+                    !candidateHost.endsWith(".google.com")
+            }
+        }
     }
 
     /** Uma nova tentativa curta só para falha transitória de conexão/DNS/timeout. */
-    private suspend fun fetchHtmlWithRetry(url: String): String {
+    private suspend fun fetchHtmlWithRetry(url: String): HttpGetResult {
         return try {
-            httpGet(url, "text/html,application/xhtml+xml", maxBytes = MAX_ARTICLE_BYTES)
+            httpGetWithFinalUrl(
+                url, "text/html,application/xhtml+xml",
+                maxBytes = MAX_ARTICLE_BYTES
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!e.toSourceFailure().retryable) throw e
             delay(1_100L)
-            httpGet(url, "text/html,application/xhtml+xml", maxBytes = MAX_ARTICLE_BYTES)
+            httpGetWithFinalUrl(
+                url, "text/html,application/xhtml+xml",
+                maxBytes = MAX_ARTICLE_BYTES
+            )
         }
     }
 
@@ -151,19 +210,7 @@ class ArticleExtractor {
         val blocks = cleanBlocks(chooseBlocks(jsonLdBlocks, htmlBlocks))
 
         val restricted = isRestricted(doc, jsonLd)
-        if (totalChars(blocks) < MIN_BODY_CHARS) {
-            throw ArticleExtractionException(
-                if (restricted) {
-                    "Esta matéria parece restrita a assinantes ou exige login em " +
-                        "${item.sourceName}, e o conteúdo público acessível é curto demais " +
-                        "para o leitor. Você pode abrir o original no navegador."
-                } else {
-                    "Não consegui extrair o texto desta matéria de ${item.sourceName}. " +
-                        "A página pode ter mudado de estrutura ou bloqueado a leitura. " +
-                        "Tente de novo ou abra o original no navegador."
-                }
-            )
-        }
+        val bodyTooShort = totalChars(blocks) < MIN_BODY_CHARS
 
         val title = cleanTitle(
             firstNotBlank(jsonLd?.headline, meta.title, item.title),
@@ -206,15 +253,43 @@ class ArticleExtractor {
             ?.let { normalizeText(it) }
             ?.takeIf { it.isNotBlank() }
         val mainImageKey = normalizedImageKey(imageUrl)
-        val finalBlocks = blocks.filterNot { block ->
+        val extractedBlocks = blocks.filterNot { block ->
             block is ArticleBlock.Image &&
                 mainImageKey != null &&
                 normalizedImageKey(block.url) == mainImageKey
         }
+        // Corpo completo não extraído não é erro seco quando há prévia
+        // pública: mostra título/resumo/trechos que vieram, com aviso e
+        // "Ver original" no rodapé do leitor. Sem nenhum texto público
+        // aproveitável, aí sim a tela de erro oferece tentar de novo.
+        val publicSummary = listOfNotNull(
+            jsonLd?.description, meta.description, item.summary
+        ).map { normalizeText(it) }
+            .firstOrNull { it.length >= 20 && !it.equals(title, ignoreCase = true) }
+        val finalBlocks = when {
+            !bodyTooShort -> extractedBlocks
+            extractedBlocks.any { it !is ArticleBlock.Image } -> extractedBlocks
+            publicSummary != null ->
+                listOf(ArticleBlock.Paragraph(publicSummary))
+            else -> throw ArticleExtractionException(
+                if (restricted) {
+                    "Esta matéria parece restrita a assinantes ou exige login em " +
+                        "${item.sourceName}, e não há prévia pública para o leitor. " +
+                        "Você pode abrir o original no navegador."
+                } else {
+                    "Não consegui extrair o texto desta matéria de ${item.sourceName}. " +
+                        "A página pode ter mudado de estrutura ou bloqueado a leitura. " +
+                        "Tente de novo ou abra o original no navegador."
+                }
+            )
+        }
 
         return ArticleContent(
             title = title,
-            subtitle = subtitle,
+            subtitle = subtitle?.takeUnless { candidate ->
+                bodyTooShort && finalBlocks.filterIsInstance<ArticleBlock.Paragraph>()
+                    .any { it.text.equals(candidate, ignoreCase = true) }
+            },
             sourceName = item.sourceName,
             author = firstNotBlank(jsonLd?.author, meta.author)
                 ?.let { normalizeText(it).removePrefix("Por ").removePrefix("por ") }
@@ -229,11 +304,19 @@ class ArticleExtractor {
             imageCaption = imageCaption,
             blocks = finalBlocks,
             originalUrl = item.link,
-            note = if (restricted) {
-                "Parte desta matéria pode estar restrita a assinantes. " +
-                    "Mostrando apenas o conteúdo publicamente acessível."
-            } else {
-                null
+            note = when {
+                bodyTooShort && restricted ->
+                    "Parte desta matéria pode estar restrita a assinantes. " +
+                        "Mostrando apenas a prévia publicamente acessível; " +
+                        "use “Ver original” para ler no site."
+                bodyTooShort ->
+                    "Não consegui extrair o texto completo desta matéria. " +
+                        "Mostrando a prévia pública; use “Ver original” " +
+                        "para ler no site ou tente de novo mais tarde."
+                restricted ->
+                    "Parte desta matéria pode estar restrita a assinantes. " +
+                        "Mostrando apenas o conteúdo publicamente acessível."
+                else -> null
             }
         )
     }
@@ -557,8 +640,10 @@ class ArticleExtractor {
             imageCaption = meta("og:image:alt", "twitter:image:alt"),
             author = meta("article:author", "author", "twitter:creator")
                 ?.takeUnless { it.startsWith("http") }
-                ?: doc.selectFirst("[rel=author], [class*=author-name], [class*=byline]")
-                    ?.text()?.trim()?.takeIf { it.length in 3..80 },
+                ?: doc.selectFirst(
+                    "[data-component=byline-block] [data-component=name], " +
+                        "[rel=author], [class*=author-name], [class*=byline]"
+                )?.text()?.trim()?.takeIf { it.length in 3..80 },
             // Só metadado explícito de publicação. article:modified_time
             // e o primeiro <time> da página (que pode ser de relacionada
             // ou de atualização) não são apresentados como postagem.
@@ -594,11 +679,19 @@ class ArticleExtractor {
                 CONTAINER_KEYWORDS.any { it in marker } && element.text().length > 500
             }
             .sortedByDescending { it.text().length }
-            .take(12)
+            .take(8)
 
         var bestBlocks: List<ArticleBlock> = emptyList()
         var bestScore = 0
-        for (candidate in candidates) {
+        // Contêineres repetidos/aninhados com o mesmo texto não precisam
+        // ser extraídos de novo; em página grande isso multiplicava o
+        // trabalho e atrasava a abertura.
+        val seenCandidateKeys = mutableSetOf<String>()
+        for (candidate in candidates.take(24)) {
+            val candidateText = candidate.text()
+            val key = candidateText.length.toString() + ":" +
+                candidateText.take(120) + ":" + candidateText.takeLast(120)
+            if (!seenCandidateKeys.add(key)) continue
             val blocks = blocksFromContainer(candidate, articleTitle, cssColors)
             val score = blockScore(blocks)
             if (score > bestScore) {
@@ -676,10 +769,24 @@ class ArticleExtractor {
                 "[class*=content-text]"
             host.endsWith("uol.com.br") ->
                 "[class*=article-body] p, [class*=article-text] p"
+            host.endsWith("bbc.com") ->
+                // Estrutura pública da BBC: cada parágrafo/subtítulo vem
+                // num bloco data-component próprio, em ordem no article.
+                "[data-component=text-block] p, " +
+                    "[data-component=subheadline-block] h2, " +
+                    "[data-component=subheadline-block] h3, " +
+                    "[data-component=unordered-list-block] ul, " +
+                    "[data-component=ordered-list-block] ol, " +
+                    "[data-component=quote-block] blockquote"
             else -> return emptyList()
         }
         val selected = doc.select(selector).filter { element ->
-            element.text().trim().length >= MIN_PARAGRAPH_CHARS &&
+            val minChars = if (element.tagName() in setOf("h2", "h3")) {
+                4
+            } else {
+                MIN_PARAGRAPH_CHARS
+            }
+            element.text().trim().length >= minChars &&
                 !isInRelatedModule(element)
         }
         if (selected.size < 2) return emptyList()
@@ -834,11 +941,13 @@ class ArticleExtractor {
         val host = runCatching { URI(baseUri).host.orEmpty().lowercase() }.getOrDefault("")
         return when {
             host.endsWith("g1.globo.com") || host.endsWith("ge.globo.com") ->
-                ".mc-body, .mc-article-body, [class*=content-text], article, main"
+                ".mc-body, .mc-article-body, article, main"
             host.endsWith("uol.com.br") ->
                 "[class*=article-body], article, main"
             host.endsWith("bbc.com") ->
-                "article, [data-component=text-block], main"
+                // text-block é cada parágrafo, não contêiner do corpo;
+                // como candidato isolado competia com article/main.
+                "article, main"
             host.endsWith("cnnbrasil.com.br") ->
                 ".entry-content, .single-content, article, main"
             else -> "article, main"
@@ -892,24 +1001,89 @@ class ArticleExtractor {
      * motor CSS completo; serve para o destaque colorido que o portal
      * define por classe em vez de style inline.
      */
-    private class CssColors(private val rules: List<Rule>) {
+    private class CssColors(rules: List<Rule>) {
+        data class Compound(
+            val tag: String?,
+            val ids: List<String>,
+            val classes: List<String>
+        )
+
         data class Rule(
-            val compounds: List<String>,
+            val compounds: List<Compound>,
             val colorArgb: Int,
             val specificity: Int,
             val order: Int
         )
 
+        // Índice pela última parte do seletor: página de portal traz
+        // milhares de regras em <style> e testar todas, recompilando
+        // regex, para cada elemento do texto travava a abertura de
+        // qualquer matéria. Agora só entram regras cuja classe/id/tag
+        // final pode casar com o elemento, já parseadas uma única vez.
+        private val byClass: Map<String, List<Rule>>
+        private val byId: Map<String, List<Rule>>
+        private val byTag: Map<String, List<Rule>>
+        private val universal: List<Rule>
+        private val cache = java.util.IdentityHashMap<Element, Int?>()
+
+        init {
+            val classIndex = mutableMapOf<String, MutableList<Rule>>()
+            val idIndex = mutableMapOf<String, MutableList<Rule>>()
+            val tagIndex = mutableMapOf<String, MutableList<Rule>>()
+            val universalRules = mutableListOf<Rule>()
+            for (rule in rules) {
+                val last = rule.compounds.lastOrNull() ?: continue
+                when {
+                    last.classes.isNotEmpty() ->
+                        classIndex.getOrPut(last.classes.first()) { mutableListOf() } += rule
+                    last.ids.isNotEmpty() ->
+                        idIndex.getOrPut(last.ids.first()) { mutableListOf() } += rule
+                    last.tag != null ->
+                        tagIndex.getOrPut(last.tag) { mutableListOf() } += rule
+                    else -> universalRules += rule
+                }
+            }
+            // Teto por chave: seletor genérico repetido milhares de
+            // vezes não pode voltar a travar a extração. Ficam as
+            // regras de maior especificidade e, no empate, as últimas.
+            fun capped(
+                index: Map<String, MutableList<Rule>>
+            ): Map<String, List<Rule>> = index.mapValues { (_, list) ->
+                list.sortedWith(
+                    compareByDescending<Rule> { it.specificity }
+                        .thenByDescending { it.order }
+                ).take(MAX_RULES_PER_KEY)
+            }
+            byClass = capped(classIndex)
+            byId = capped(idIndex)
+            byTag = capped(tagIndex)
+            universal = universalRules.sortedWith(
+                compareByDescending<Rule> { it.specificity }
+                    .thenByDescending { it.order }
+            ).take(MAX_RULES_PER_KEY)
+        }
+
         fun colorFor(element: Element): Int? {
-            if (rules.isEmpty()) return null
-            return rules.asSequence()
+            if (cache.containsKey(element)) return cache[element]
+            val candidates = LinkedHashSet<Rule>()
+            candidates += universal
+            byTag[element.tagName().lowercase()]?.let { candidates += it }
+            if (element.id().isNotBlank()) {
+                byId[element.id()]?.let { candidates += it }
+            }
+            for (className in element.classNames()) {
+                byClass[className]?.let { candidates += it }
+            }
+            val color = candidates.asSequence()
                 .filter { rule -> matches(element, rule.compounds) }
                 .maxWithOrNull(
                     compareBy<Rule> { it.specificity }.thenBy { it.order }
                 )?.colorArgb
+            if (cache.size < MAX_CACHE_ENTRIES) cache[element] = color
+            return color
         }
 
-        private fun matches(element: Element, compounds: List<String>): Boolean {
+        private fun matches(element: Element, compounds: List<Compound>): Boolean {
             if (compounds.isEmpty() ||
                 !matchesCompound(element, compounds.last())
             ) {
@@ -931,39 +1105,56 @@ class ArticleExtractor {
             return true
         }
 
-        private fun matchesCompound(element: Element, compound: String): Boolean {
-            val cleaned = compound
-                .replace(Regex("""\[[^\]]*]"""), "")
-                .replace(Regex(""":{1,2}[a-zA-Z-]+(\([^)]*\))?"""), "")
-                .trim()
-            if (cleaned.isEmpty() || cleaned == "*") return true
-            val tag = Regex("""^[a-zA-Z][a-zA-Z0-9-]*""").find(cleaned)?.value
-            if (tag != null &&
-                !element.tagName().equals(tag, ignoreCase = true)
+        private fun matchesCompound(element: Element, compound: Compound): Boolean {
+            if (compound.tag != null &&
+                !element.tagName().equals(compound.tag, ignoreCase = true)
             ) {
                 return false
             }
-            val ids = Regex("""#([a-zA-Z0-9_-]+)""").findAll(cleaned)
-                .map { it.groupValues[1] }.toList()
-            if (ids.any { it != element.id() }) return false
-            val classes = Regex("""\.([a-zA-Z0-9_-]+)""").findAll(cleaned)
-                .map { it.groupValues[1] }.toList()
-            return classes.all { it in element.classNames() }
+            if (compound.ids.any { it != element.id() }) return false
+            return compound.classes.all { it in element.classNames() }
         }
 
         companion object {
             val EMPTY = CssColors(emptyList())
+            private const val MAX_CACHE_ENTRIES = 8_000
+            private const val MAX_RULES_PER_KEY = 250
+
+            private val ATTRIBUTE_REGEX = Regex("""\[[^\]]*]""")
+            private val PSEUDO_REGEX = Regex(""":{1,2}[a-zA-Z-]+(\([^)]*\))?""")
+            private val TAG_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9-]*""")
+            private val ID_REGEX = Regex("""#([a-zA-Z0-9_-]+)""")
+            private val CLASS_REGEX = Regex("""\.([a-zA-Z0-9_-]+)""")
+
+            fun parseCompound(raw: String): Compound {
+                val cleaned = raw
+                    .replace(ATTRIBUTE_REGEX, "")
+                    .replace(PSEUDO_REGEX, "")
+                    .trim()
+                if (cleaned.isEmpty() || cleaned == "*") {
+                    return Compound(null, emptyList(), emptyList())
+                }
+                return Compound(
+                    tag = TAG_REGEX.find(cleaned)?.value?.lowercase(),
+                    ids = ID_REGEX.findAll(cleaned).map { it.groupValues[1] }.toList(),
+                    classes = CLASS_REGEX.findAll(cleaned)
+                        .map { it.groupValues[1] }.toList()
+                )
+            }
         }
     }
 
     private fun extractCssColors(doc: Document): CssColors {
+        // Teto de segurança: cor por classe é enfeite do leitor, nunca
+        // pode segurar a abertura da matéria em página com CSS gigante.
         val css = doc.select("style").joinToString("\n") { it.data() }
+            .take(MAX_CSS_CHARS)
             .replace(Regex("""(?s)/\*.*?\*/"""), " ")
         if (css.isBlank()) return CssColors.EMPTY
 
         val variables = mutableMapOf<String, String>()
         val ruleRegex = Regex("""([^{}]+)\{([^{}]*)}""")
-        val rawRules = ruleRegex.findAll(css).toList()
+        val rawRules = ruleRegex.findAll(css).take(MAX_CSS_RULES).toList()
         for (match in rawRules) {
             for (declaration in match.groupValues[2].split(';')) {
                 val separator = declaration.indexOf(':')
@@ -993,6 +1184,7 @@ class ArticleExtractor {
         val rules = mutableListOf<CssColors.Rule>()
         var order = 0
         for (match in rawRules) {
+            if (rules.size >= MAX_CSS_RULES) break
             val declarations = match.groupValues[2]
             val colorValue = declarations.split(';').mapNotNull { declaration ->
                 val separator = declaration.indexOf(':')
@@ -1011,19 +1203,20 @@ class ArticleExtractor {
                 ) {
                     continue
                 }
-                val compounds = selector
+                val rawCompounds = selector
                     .replace(Regex("""\s*[>+~]\s*"""), " ")
                     .split(Regex("""\s+"""))
                     .filter { it.isNotBlank() }
-                if (compounds.isEmpty() || compounds.size > 5) continue
+                if (rawCompounds.isEmpty() || rawCompounds.size > 5) continue
                 // Só regras ancoradas em classe/id: regra genérica de
                 // tag (a { color: ... }) já é coberta pela cor do portal
                 // e regra de p/body pintaria o texto inteiro.
-                if (compounds.none { '.' in it || '#' in it }) continue
+                if (rawCompounds.none { '.' in it || '#' in it }) continue
+                val compounds = rawCompounds.map { CssColors.parseCompound(it) }
                 val specificity = compounds.sumOf { compound ->
-                    Regex("""#[a-zA-Z0-9_-]+""").findAll(compound).count() * 100 +
-                        Regex("""\.[a-zA-Z0-9_-]+""").findAll(compound).count() * 10 +
-                        if (compound.first().isLetter()) 1 else 0
+                    compound.ids.size * 100 +
+                        compound.classes.size * 10 +
+                        if (compound.tag != null) 1 else 0
                 }
                 rules += CssColors.Rule(compounds, color, specificity, order++)
             }
@@ -1924,6 +2117,8 @@ class ArticleExtractor {
         const val MIN_BODY_CHARS = 280
         const val MAX_ARTICLE_BYTES = 8 * 1024 * 1024
         const val MIN_PARAGRAPH_CHARS = 40
+        const val MAX_CSS_CHARS = 1_500_000
+        const val MAX_CSS_RULES = 6_000
 
         val HTML_TAG_REGEX = Regex(
             "(?i)<\\s*(p|h[1-6]|blockquote|ul|ol|li|strong|b|em|i|u|ins|s|strike|del|a|span|font|br)\\b[^>]*>"

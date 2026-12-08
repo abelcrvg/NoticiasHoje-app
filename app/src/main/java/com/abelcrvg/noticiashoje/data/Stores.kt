@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.compose.ui.text.font.FontFamily
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
 import java.net.URI
 
 // ---------------------------------------------------------------------------
@@ -364,8 +366,12 @@ class StoredItems(context: Context, prefsName: String, private val maxItems: Int
         val raw = prefs.getString(KEY, null) ?: return emptyList()
         return runCatching {
             val array = JSONArray(raw)
-            List(array.length()) { i -> newsItemFromJson(array.getJSONObject(i)) }
-                .filterNotNull()
+            List(array.length()) { i ->
+                // Item corrompido isolado não derruba a lista inteira.
+                runCatching {
+                    array.optJSONObject(i)?.let(::newsItemFromJson)
+                }.getOrNull()
+            }.filterNotNull()
         }.getOrDefault(emptyList())
     }
 
@@ -414,42 +420,105 @@ data class CachedFeed(
     val items: List<NewsItem>,
     val fetchedAtMillis: Long,
     /** Assinatura das fontes ativas quando o cache foi gerado. */
-    val sourcesSignature: String,
-    /** Schema antigo: mostrar offline, mas varrer de novo ao abrir. */
-    val forceRefresh: Boolean = false
+    val sourcesSignature: String
 )
 
+/**
+ * Cache do feed em arquivo próprio, com escrita atômica.
+ *
+ * Antes ele vivia como uma string gigante em SharedPreferences e era
+ * gravado com apply(): além de disputar a abertura do app com o parse do
+ * XML de preferências, fechar/matar o app logo após atualizar podia
+ * perder a gravação assíncrona. O arquivo temporário é sincronizado e
+ * renomeado por cima do anterior, então uma interrupção no meio da
+ * escrita preserva o último feed válido. Cache antigo em
+ * SharedPreferences continua sendo lido e migrado, sem apagar itens.
+ */
 class FeedCacheStore(context: Context) {
+    private val appContext = context.applicationContext
     private val prefs =
-        context.applicationContext.getSharedPreferences("cache_feed", Context.MODE_PRIVATE)
+        appContext.getSharedPreferences("cache_feed", Context.MODE_PRIVATE)
+    private val cacheFile = File(appContext.filesDir, FILE_NAME)
+    private val tempFile = File(appContext.filesDir, "$FILE_NAME.tmp")
 
+    @Synchronized
     fun load(): CachedFeed? {
-        val raw = prefs.getString(KEY, null) ?: return null
-        return runCatching {
-            val obj = JSONObject(raw)
-            val array = obj.optJSONArray("items") ?: JSONArray()
-            CachedFeed(
-                items = List(array.length()) { i -> newsItemFromJson(array.getJSONObject(i)) }
-                    .filterNotNull(),
-                fetchedAtMillis = obj.optLong("fetchedAt", 0L),
-                sourcesSignature = obj.optString("signature"),
-                // Schema antigo: mantém os itens para leitura offline,
-                // mas força nova varredura na abertura em vez de tratar
-                // o cache como recém-atualizado.
-                forceRefresh = obj.optInt("schemaVersion", 1) < SCHEMA_VERSION
-            )
-        }.getOrNull()?.takeIf { it.items.isNotEmpty() }
+        val fromFile = runCatching {
+            if (cacheFile.isFile) parse(cacheFile.readText()) else null
+        }.getOrNull()
+        if (fromFile != null) return fromFile
+
+        // Migração: versões anteriores guardavam o feed em
+        // SharedPreferences. Ele continua válido e é mostrado na
+        // abertura; a cópia em arquivo só substitui o legado depois de
+        // gravada com sucesso.
+        val legacy = prefs.getString(KEY, null)?.let(::parse) ?: return null
+        if (save(legacy.items, legacy.fetchedAtMillis, legacy.sourcesSignature)) {
+            prefs.edit().remove(KEY).apply()
+        }
+        return legacy
     }
 
-    fun save(items: List<NewsItem>, fetchedAtMillis: Long, sourcesSignature: String) {
+    private fun parse(raw: String): CachedFeed? = runCatching {
+        val obj = JSONObject(raw)
+        val array = obj.optJSONArray("items") ?: JSONArray()
+        val items = List(array.length()) { i ->
+            // Um item corrompido/sem título/link é descartado sozinho;
+            // ele nunca invalida as demais notícias já carregadas.
+            runCatching {
+                array.optJSONObject(i)?.let(::newsItemFromJson)
+            }.getOrNull()
+        }.filterNotNull()
+            .filter { it.title.isNotBlank() && it.link.isNotBlank() }
+            .distinctBy { it.link }
+            .take(MAX_ITEMS)
+        CachedFeed(
+            items = items,
+            fetchedAtMillis = obj.optLong("fetchedAt", 0L),
+            sourcesSignature = obj.optString("signature")
+        )
+    }.getOrNull()?.takeIf { it.items.isNotEmpty() }
+
+    @Synchronized
+    fun save(
+        items: List<NewsItem>,
+        fetchedAtMillis: Long,
+        sourcesSignature: String
+    ): Boolean {
+        if (items.isEmpty()) return false
         val array = JSONArray()
-        for (item in items.take(MAX_ITEMS)) array.put(item.toJson())
-        val obj = JSONObject()
+        for (item in items.distinctBy { it.link }.take(MAX_ITEMS)) {
+            array.put(item.toJson())
+        }
+        val raw = JSONObject()
             .put("schemaVersion", SCHEMA_VERSION)
             .put("items", array)
             .put("fetchedAt", fetchedAtMillis)
             .put("signature", sourcesSignature)
-        prefs.edit().putString(KEY, obj.toString()).apply()
+            .toString()
+        return runCatching {
+            FileOutputStream(tempFile).use { output ->
+                output.write(raw.toByteArray(Charsets.UTF_8))
+                output.flush()
+                output.channel.force(true)
+            }
+            if (!tempFile.renameTo(cacheFile)) {
+                // Alguns sistemas de arquivo não renomeiam por cima de
+                // um destino existente.
+                if (cacheFile.exists() && !cacheFile.delete()) {
+                    error("Não foi possível substituir o cache do feed")
+                }
+                if (!tempFile.renameTo(cacheFile)) {
+                    error("Não foi possível gravar o cache do feed")
+                }
+            }
+            true
+        }.getOrElse {
+            runCatching { tempFile.delete() }
+            // Último recurso síncrono: commit() confirma a escrita em
+            // vez de depender do apply() assíncrono.
+            prefs.edit().putString(KEY, raw).commit()
+        }
     }
 
     companion object {
@@ -459,11 +528,12 @@ class FeedCacheStore(context: Context) {
         const val MAX_ITEMS_PER_SOURCE = 80
         /** Mínimo retido por fonte antes de preencher o restante do teto. */
         const val MIN_ITEMS_PER_SOURCE = 50
-        // v6 força uma nova varredura após a normalização de imagens
-        // (URL relativa/http/placeholder do cache antigo), sem apagar
-        // itens salvos para offline.
+        // Schema antigo continua legível e visível ao abrir. Ele não
+        // força recarregamento: notícia já carregada só atualiza por
+        // pedido manual ou mudança de fontes.
         private const val SCHEMA_VERSION = 6
         private const val KEY = "feed"
+        private const val FILE_NAME = "cache_feed.json"
     }
 }
 

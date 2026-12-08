@@ -26,8 +26,9 @@ import java.util.Locale
  * isolada e não gera aviso quando a homepage funcionou.
  *
  * O feed fica salvo no aparelho ([FeedCacheStore]): ao abrir, o app mostra
- * o cache imediatamente e só varre de novo se o cache estiver velho, se o
- * usuário atualizar manualmente ou se as fontes mudarem. Atualizações
+ * o cache imediatamente e NÃO recarrega notícias já carregadas só porque
+ * abriu ou porque o tempo passou. Rede só por atualização manual, quando
+ * ainda não há notícia salva ou quando as fontes mudaram. Atualizações
  * acrescentam itens novos aos salvos (deduplicados por URL canônica), em vez
  * de apagar o que saiu da homepage, respeitando idade máxima e retenção
  * mínima/máxima por fonte.
@@ -38,12 +39,12 @@ class NewsRepository(context: Context) {
     private val sourceHealthStore = SourceHealthStore(context)
     private var memoryCache: NewsResult? = null
     private var memorySignature: String = ""
-    private var memoryForceRefresh: Boolean = false
 
     /**
      * Último feed salvo no aparelho, para exibição imediata ao abrir.
-     * Parsear até 960 itens de JSON é trabalho de background: quem chama
-     * deve estar fora da thread principal.
+     * A primeira chamada lê/parseia o cache de forma síncrona para a
+     * lista já existir na primeira tela, sem spinner nem rede por cima;
+     * depois o resultado fica em memória.
      */
     @Synchronized
     fun cachedResult(): NewsResult? {
@@ -59,8 +60,19 @@ class NewsRepository(context: Context) {
         ).also {
             memoryCache = it
             memorySignature = cached.sourcesSignature
-            memoryForceRefresh = cached.forceRefresh
         }
+    }
+
+    /**
+     * Verdadeiro quando já há notícia salva para exatamente estas fontes.
+     * Nesse caso abrir o app não pode disparar rede, tenha o cache a
+     * idade que tiver; só a atualização manual recarrega.
+     */
+    @Synchronized
+    fun cachedFeedMatchesSources(sources: List<SourceConfig>): Boolean {
+        val cached = cachedResult() ?: return false
+        return cached.items.isNotEmpty() &&
+            sourcesSignature(sources) == memorySignature
     }
 
     /**
@@ -80,10 +92,12 @@ class NewsRepository(context: Context) {
         val signature = sourcesSignature(sources)
         val now = System.currentTimeMillis()
         val cached = withContext(Dispatchers.IO) { cachedResult() }
-        if (!forceRefresh && cached != null &&
-            signature == memorySignature &&
-            !memoryForceRefresh &&
-            now - cached.fetchedAtMillis < CACHE_TTL_MILLIS
+        // Sem pedido manual, feed salvo das mesmas fontes é definitivo
+        // nesta abertura: idade/schema antigo não recarregam nada. Se a
+        // assinatura mudou, é mudança de fontes e a varredura mescla por
+        // cima da lista salva, sem esvaziá-la.
+        if (!forceRefresh && cached != null && cached.items.isNotEmpty() &&
+            signature == memorySignature
         ) {
             onProgress(RefreshProgress(sources.size, sources.size))
             return cached
@@ -123,7 +137,8 @@ class NewsRepository(context: Context) {
                             signature = signature,
                             now = now,
                             enrichDates = false,
-                            saveCache = false
+                            saveCache = true,
+                            complete = false
                         )
                     }
                 )
@@ -141,7 +156,8 @@ class NewsRepository(context: Context) {
                 signature = signature,
                 now = now,
                 enrichDates = true,
-                saveCache = true
+                saveCache = true,
+                complete = true
             )
         }
     }
@@ -198,8 +214,10 @@ class NewsRepository(context: Context) {
 
     /**
      * Mescla os resultados das fontes com o cache acumulado e ordena o
-     * feed. Com [saveCache] falso (lista progressiva), não grava cache
-     * nem memória: é só exibição enquanto o resto carrega.
+     * feed. Resultado parcial útil também é gravado: se o app fechar no
+     * meio de uma atualização manual, o que já chegou continua salvo.
+     * Parcial preserva assinatura/horário anteriores até a varredura
+     * completa confirmar a atualização inteira.
      */
     private suspend fun buildResult(
         outcomes: List<SourceOutcome>,
@@ -208,7 +226,8 @@ class NewsRepository(context: Context) {
         signature: String,
         now: Long,
         enrichDates: Boolean,
-        saveCache: Boolean
+        saveCache: Boolean,
+        complete: Boolean = true
     ): NewsResult {
         val fresh = outcomes.flatMap { it.items }
         val failedSourceNames = outcomes
@@ -218,7 +237,8 @@ class NewsRepository(context: Context) {
         if (fresh.isEmpty() && cached != null && cached.items.isNotEmpty()) {
             // Sem internet ou todas as fontes falharam: mantém o último
             // feed salvo (com o aviso agregado para a tela) e não renova o
-            // horário do cache, para tentar de novo na próxima abertura.
+            // horário/assinatura do cache. Não há nova tentativa
+            // automática ao reabrir; só manual ou mudança de fontes.
             return NewsResult(
                 items = cached.items,
                 outcomes = outcomes,
@@ -304,12 +324,17 @@ class NewsRepository(context: Context) {
             sources
         )
 
-        val fetchedAt = if (saveCache) {
+        val fetchedAt = if (complete) {
             System.currentTimeMillis()
         } else {
-            cached?.fetchedAtMillis ?: now
+            cached?.fetchedAtMillis?.takeIf { it > 0 } ?: now
         }
-        if (saveCache) cacheStore.save(retained, fetchedAt, signature)
+        val signatureToSave = if (complete) {
+            signature
+        } else {
+            memorySignature.ifBlank { signature }
+        }
+        if (saveCache) cacheStore.save(retained, fetchedAt, signatureToSave)
         return NewsResult(
             items = retained,
             outcomes = outcomes,
@@ -320,8 +345,7 @@ class NewsRepository(context: Context) {
         ).also {
             if (saveCache) {
                 memoryCache = it
-                memorySignature = signature
-                memoryForceRefresh = false
+                memorySignature = signatureToSave
             }
         }
     }
@@ -801,8 +825,6 @@ class NewsRepository(context: Context) {
     }
 
     companion object {
-        /** Idade máxima do cache antes de varrer as homepages de novo. */
-        const val CACHE_TTL_MILLIS = 20 * 60 * 1000L
         private const val REQUEST_SPACING_MILLIS = 450L
         /** Fontes buscadas ao mesmo tempo (complementos seguem em sequência). */
         private const val MAX_PARALLEL_SOURCES = 3

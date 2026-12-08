@@ -534,7 +534,6 @@ private enum class AppTab(val label: String, val icon: ImageVector) {
 
 private data class InitialData(
     val customSources: List<CustomSource>,
-    val cachedResult: NewsResult?,
     val saved: List<NewsItem>,
     val readItems: List<NewsItem>,
     val keywords: List<String>,
@@ -562,12 +561,14 @@ private fun NoticiasHojeApp(
     val articleRepository = remember { ArticleRepository() }
     val scope = rememberCoroutineScope()
 
-    // Estado inicial carregado em background: parsear cache do feed
-    // (até 960 itens), lidas/salvas e artigos offline na primeira
-    // composição travava a abertura do app.
+    // Feed salvo entra no estado inicial, antes da primeira tela: abrir
+    // o app mostra as notícias já carregadas, sem spinner, sem esperar
+    // as demais listas locais e sem recarregar pela rede. Só lidas/
+    // salvas/fontes personalizadas/saúde carregam em background.
+    val initialCachedResult = remember { repository.cachedResult() }
     var customSources by remember { mutableStateOf<List<CustomSource>>(emptyList()) }
-    var result by remember { mutableStateOf<NewsResult?>(null) }
-    var loading by remember { mutableStateOf(true) }
+    var result by remember { mutableStateOf(initialCachedResult) }
+    var loading by remember { mutableStateOf(initialCachedResult == null) }
     var initialDataLoaded by remember { mutableStateOf(false) }
     var refreshing by remember { mutableStateOf(false) }
     var refreshProgress by remember { mutableStateOf<RefreshProgress?>(null) }
@@ -589,7 +590,11 @@ private fun NoticiasHojeApp(
     // Posição da lista principal restaurada ao reabrir o app.
     val initialFeedPosition = remember { positionStore.loadFeedPosition() }
     val feedListState = rememberLazyListState(
-        initialFirstVisibleItemIndex = initialFeedPosition.first.coerceAtLeast(0),
+        initialFirstVisibleItemIndex = initialFeedPosition.first
+            .coerceIn(
+                0,
+                ((initialCachedResult?.items?.size ?: 1) - 1).coerceAtLeast(0)
+            ),
         initialFirstVisibleItemScrollOffset = initialFeedPosition.second
     )
     LaunchedEffect(feedListState) {
@@ -697,14 +702,14 @@ private fun NoticiasHojeApp(
         onSettingsChange(updated)
     }
 
-    // Ao abrir: carrega cache/listas em background, mostra o cache e só
-    // varre de novo se estiver velho ou se as fontes tiverem mudado
-    // (o repositório decide).
+    // Ao abrir: o feed salvo já está em `result` desde a primeira tela.
+    // Aqui só entram as listas locais secundárias. Rede na abertura só
+    // se ainda não houver nenhuma notícia salva ou se as fontes tiverem
+    // mudado desde o cache; idade do cache nunca recarrega sozinha.
     LaunchedEffect(Unit) {
         val loaded = withContext(Dispatchers.IO) {
             InitialData(
                 customSources = customSourcesStore.load(),
-                cachedResult = repository.cachedResult(),
                 saved = savedStore.load(),
                 readItems = readStore.load(),
                 keywords = keywordStore.load(),
@@ -713,19 +718,22 @@ private fun NoticiasHojeApp(
             )
         }
         customSources = loaded.customSources
-        result = loaded.cachedResult
         saved = loaded.saved
         readItems = loaded.readItems
         keywords = loaded.keywords
         downloadedLinks = loaded.downloadedLinks
         sourceHealth = loaded.sourceHealth
         initialDataLoaded = true
-        loading = loaded.cachedResult == null
-        refresh(
-            force = false,
-            sourcesOverride = NewsSources.all + loaded.customSources
-                .filter { it.enabled }.map { it.toSourceConfig() }
-        )
+        val initialSources = NewsSources.all + loaded.customSources
+            .filter { it.enabled }.map { it.toSourceConfig() }
+        if (initialCachedResult == null ||
+            !repository.cachedFeedMatchesSources(initialSources)
+        ) {
+            loading = result == null
+            refresh(force = false, sourcesOverride = initialSources)
+        } else {
+            loading = false
+        }
     }
 
     // Toque na notificação de palavra seguida: abre no filtro Seguindo.
@@ -909,7 +917,9 @@ private fun NoticiasHojeApp(
                     }
                 )
 
-                !initialDataLoaded -> Box(
+                // Com feed salvo, a lista aparece mesmo enquanto as
+                // listas secundárias ainda carregam em background.
+                !initialDataLoaded && result == null -> Box(
                     Modifier.fillMaxSize(),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1296,7 +1306,23 @@ private fun HomeScreen(
             )
         }
     }
-    val currentDerived = derived
+    // Antes do agrupamento/briefing em background terminar, a lista
+    // salva já aparece simples, na ordem do cache. O derivado completo
+    // substitui esta prévia sem tela vazia/carregando por cima.
+    val immediateDerived = remember(result) {
+        result?.takeIf { it.items.isNotEmpty() }?.let { savedResult ->
+            HomeDerived(
+                groups = savedResult.items.map { NewsGroup(it) },
+                briefing = emptyList(),
+                sourceCounts = savedResult.items
+                    .groupingBy { it.sourceName }.eachCount(),
+                filteredCount = savedResult.items.size,
+                visibleCount = savedResult.items.size,
+                followedKeywordByPrimary = emptyMap()
+            )
+        }
+    }
+    val currentDerived = derived ?: immediateDerived
     val groups = currentDerived?.groups.orEmpty()
     val briefing = currentDerived?.briefing.orEmpty()
     val sourceCounts = currentDerived?.sourceCounts.orEmpty()
@@ -1744,7 +1770,7 @@ private fun buildImageLoader(context: android.content.Context): ImageLoader {
             val request = chain.request().newBuilder()
                 .header(
                     "User-Agent",
-                    "NoticiasHoje/0.6.5 (prototipo Android; leitor nativo com atribuicao da fonte)"
+                    "NoticiasHoje/0.6.6 (prototipo Android; leitor nativo com atribuicao da fonte)"
                 )
                 .header(
                     "Accept",

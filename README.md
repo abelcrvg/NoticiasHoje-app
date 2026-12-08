@@ -200,9 +200,15 @@ Observações sobre as fontes novas:
   progressiva em lotes espaçados mesclados ao cache, sem esperar as
   demais nem reagrupar a lista inteira a cada fonte. Uma atualização
   por vez; toques repetidos não duplicam buscas.
-- Cache persistente do feed no aparelho: ao abrir, as últimas manchetes
-  aparecem imediatamente e a varredura só roda de novo se o cache tiver
-  mais de 20 minutos, se atualizar manualmente ou se as fontes mudarem.
+- Cache persistente do feed no aparelho: ao abrir, as notícias já
+  carregadas aparecem imediatamente na primeira tela e NÃO são
+  recarregadas automaticamente, tenha o cache a idade que tiver. Rede
+  na abertura só quando ainda não há nenhuma notícia salva ou quando as
+  fontes mudaram; nos demais casos, só a atualização manual busca de
+  novo, mesclando por cima da lista salva sem esvaziá-la. O cache é
+  gravado em arquivo com escrita atômica (inclusive resultado parcial
+  útil de uma atualização interrompida) e o cache antigo em
+  SharedPreferences é migrado sem apagar itens.
   Ao atualizar, itens frescos da homepage têm prioridade, os complementos
   em sequência completam cada fonte até a meta de itens únicos e as
   notícias já salvas continuam
@@ -212,8 +218,8 @@ Observações sobre as fontes novas:
   antes de preencher o restante; itens de complemento/fallback/cache
   expiram após 72 horas da publicação verificada ou da primeira vez que o
   app viu a URL. Datas salvas por versões antigas sem provenance são
-  descartadas e o cache antigo força nova varredura; offline, o app
-  mostra o último feed carregado sem inventar horário novo.
+  descartadas sem forçar nova varredura; offline, o app mostra o
+  último feed carregado sem inventar horário novo.
 - Leitor nativo: título, subtítulo, autor, data, imagem principal,
   parágrafos, subtítulos, citações, listas e imagens internas extraídos da
   matéria e exibidos na interface do app, com atribuição da fonte e botão
@@ -346,8 +352,11 @@ Observações sobre as fontes novas:
   pré-normalizados, agrupamento/deduplicação por índice invertido de
   tokens e briefing reusando os grupos da lista. A lista compõe em lotes
   ao rolar (todos os itens continuam acessíveis), o leitor é uma
-  LazyColumn de blocos com barra de progresso isolada, cache/listas/
-  posições são lidos e gravados fora da thread principal e a posição de
+  LazyColumn de blocos com barra de progresso isolada, o feed salvo
+  entra no estado inicial da primeira tela (agrupamento/briefing
+  substituem a lista simples em background, sem spinner por cima),
+  listas secundárias/posições são lidas e gravadas fora da thread
+  principal e a posição de
   rolagem só é salva quando a rolagem assenta. A cor por classe CSS é
   indexada por classe/id/tag com teto de regras, para página com CSS
   gigante não segurar a abertura da matéria; link de redirecionamento

@@ -14,6 +14,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -100,11 +101,20 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
@@ -120,6 +130,7 @@ import com.abelcrvg.noticiashoje.data.ColorPalette
 import com.abelcrvg.noticiashoje.data.CustomSource
 import com.abelcrvg.noticiashoje.data.CustomSourcesStore
 import com.abelcrvg.noticiashoje.data.EXTRA_OPEN_FOLLOWING
+import com.abelcrvg.noticiashoje.data.InlineTextSpan
 import com.abelcrvg.noticiashoje.data.KeywordAlertStore
 import com.abelcrvg.noticiashoje.data.KeywordStore
 import com.abelcrvg.noticiashoje.data.NewsItem
@@ -152,6 +163,9 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -2237,6 +2251,166 @@ private fun ArticleReader(
     }
 }
 
+/**
+ * Texto do leitor com a formatação inline da matéria (negrito, itálico,
+ * cor, sublinhado/tachado e links clicáveis), respeitando fonte e tamanho
+ * escolhidos. A cor vinda do site é ajustada quando ficaria ilegível no
+ * tema atual, preservando a intenção sem esconder o texto.
+ */
+@Composable
+private fun FormattedReaderText(
+    text: String,
+    spans: List<InlineTextSpan>,
+    style: TextStyle,
+    fontFamily: FontFamily,
+    fontSize: TextUnit,
+    lineHeight: TextUnit,
+    modifier: Modifier = Modifier,
+    fontWeight: FontWeight? = null,
+    boldWeight: FontWeight = FontWeight.Bold,
+    fontStyle: FontStyle? = null,
+    prefix: String = "",
+    suffix: String = ""
+) {
+    val context = LocalContext.current
+    val background = MaterialTheme.colorScheme.surface
+    val linkColor = MaterialTheme.colorScheme.primary
+    val annotated = remember(text, spans, prefix, suffix, background, linkColor, boldWeight) {
+        buildAnnotatedString {
+            append(prefix)
+            append(text)
+            append(suffix)
+            for (span in spans) {
+                val start = (prefix.length + span.start).coerceIn(0, length)
+                val end = (prefix.length + span.end).coerceIn(0, length)
+                if (start >= end || !span.hasStyle) continue
+                val decorations = buildList {
+                    if (span.underline || !span.linkUrl.isNullOrBlank()) {
+                        add(TextDecoration.Underline)
+                    }
+                    if (span.strikethrough) add(TextDecoration.LineThrough)
+                }
+                addStyle(
+                    SpanStyle(
+                        color = when {
+                            span.colorArgb != null -> readableSiteColor(
+                                Color(span.colorArgb),
+                                background
+                            )
+                            !span.linkUrl.isNullOrBlank() -> linkColor
+                            else -> Color.Unspecified
+                        },
+                        fontWeight = if (span.bold) boldWeight else null,
+                        fontStyle = if (span.italic) FontStyle.Italic else null,
+                        textDecoration = when (decorations.size) {
+                            0 -> null
+                            1 -> decorations.first()
+                            else -> TextDecoration.combine(decorations)
+                        }
+                    ),
+                    start,
+                    end
+                )
+                span.linkUrl?.takeIf { it.isNotBlank() }?.let { url ->
+                    addStringAnnotation(LINK_ANNOTATION_TAG, url, start, end)
+                }
+            }
+        }
+    }
+    var layoutResult by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
+    val hasLinks = spans.any { !it.linkUrl.isNullOrBlank() }
+    Text(
+        text = annotated,
+        modifier = if (hasLinks) {
+            modifier.pointerInput(annotated) {
+                detectTapGestures { offset ->
+                    val position = layoutResult?.getOffsetForPosition(offset)
+                        ?: return@detectTapGestures
+                    val rangeStart = position.coerceIn(0, annotated.length)
+                    val rangeEnd = (rangeStart + 1).coerceAtMost(annotated.length)
+                    annotated.getStringAnnotations(
+                        LINK_ANNOTATION_TAG,
+                        if (rangeStart == rangeEnd && rangeStart > 0) {
+                            rangeStart - 1
+                        } else {
+                            rangeStart
+                        },
+                        rangeEnd
+                    ).firstOrNull()?.let { annotation ->
+                        runCatching {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse(annotation.item))
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            modifier
+        },
+        style = style,
+        fontFamily = fontFamily,
+        fontWeight = fontWeight,
+        fontStyle = fontStyle,
+        fontSize = fontSize,
+        lineHeight = lineHeight,
+        onTextLayout = { layoutResult = it }
+    )
+}
+
+private const val LINK_ANNOTATION_TAG = "inline-link"
+
+/**
+ * Ajusta a cor do site só o necessário para leitura no fundo atual:
+ * se o contraste já é suficiente, mantém; senão mistura em direção ao
+ * preto ou ao branco (o que der mais contraste) até ficar legível.
+ */
+private fun readableSiteColor(siteColor: Color, background: Color): Color {
+    val opaque = siteColor.copy(alpha = 1f)
+    if (contrastRatio(opaque, background) >= MIN_TEXT_CONTRAST) return opaque
+    val target = if (
+        contrastRatio(Color.Black, background) >= contrastRatio(Color.White, background)
+    ) {
+        Color.Black
+    } else {
+        Color.White
+    }
+    for (step in 1..10) {
+        val fraction = step / 10f
+        val adjusted = Color(
+            red = opaque.red + (target.red - opaque.red) * fraction,
+            green = opaque.green + (target.green - opaque.green) * fraction,
+            blue = opaque.blue + (target.blue - opaque.blue) * fraction,
+            alpha = 1f
+        )
+        if (contrastRatio(adjusted, background) >= MIN_TEXT_CONTRAST) return adjusted
+    }
+    return target
+}
+
+private const val MIN_TEXT_CONTRAST = 4.5
+
+private fun contrastRatio(first: Color, second: Color): Double {
+    val firstLuminance = relativeLuminance(first)
+    val secondLuminance = relativeLuminance(second)
+    return (max(firstLuminance, secondLuminance) + 0.05) /
+        (min(firstLuminance, secondLuminance) + 0.05)
+}
+
+private fun relativeLuminance(color: Color): Double {
+    fun linear(component: Float): Double {
+        val value = component.toDouble()
+        return if (value <= 0.03928) {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).pow(2.4)
+        }
+    }
+    return 0.2126 * linear(color.red) +
+        0.7152 * linear(color.green) +
+        0.0722 * linear(color.blue)
+}
+
 @Composable
 private fun ReaderBlock(block: ArticleBlock, settings: AppSettings) {
     val scale = settings.readerFontScale
@@ -2248,8 +2422,9 @@ private fun ReaderBlock(block: ArticleBlock, settings: AppSettings) {
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         when (block) {
-            is ArticleBlock.Paragraph -> Text(
+            is ArticleBlock.Paragraph -> FormattedReaderText(
                 text = block.text,
+                spans = block.spans,
                 style = MaterialTheme.typography.bodyLarge,
                 fontFamily = fontFamily,
                 fontSize = (19 * scale).sp,
@@ -2258,8 +2433,9 @@ private fun ReaderBlock(block: ArticleBlock, settings: AppSettings) {
 
             is ArticleBlock.Heading -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Spacer(Modifier.height(12.dp))
-                Text(
+                FormattedReaderText(
                     text = block.text,
+                    spans = block.spans,
                     style = if (block.level <= 2) {
                         MaterialTheme.typography.headlineSmall
                     } else {
@@ -2267,6 +2443,7 @@ private fun ReaderBlock(block: ArticleBlock, settings: AppSettings) {
                     },
                     fontFamily = fontFamily,
                     fontWeight = FontWeight.ExtraBold,
+                    boldWeight = FontWeight.ExtraBold,
                     fontSize = ((if (block.level <= 2) 24 else 21) * scale).sp,
                     lineHeight = (32 * scale).sp
                 )
@@ -2285,8 +2462,11 @@ private fun ReaderBlock(block: ArticleBlock, settings: AppSettings) {
                         .heightIn(min = 56.dp)
                         .background(MaterialTheme.colorScheme.primary)
                 )
-                Text(
-                    text = "“${block.text}”",
+                FormattedReaderText(
+                    text = block.text,
+                    spans = block.spans,
+                    prefix = "“",
+                    suffix = "”",
                     modifier = Modifier.padding(start = 16.dp),
                     style = MaterialTheme.typography.titleLarge,
                     fontFamily = fontFamily,
@@ -2306,8 +2486,10 @@ private fun ReaderBlock(block: ArticleBlock, settings: AppSettings) {
                             fontSize = (19 * scale).sp,
                             lineHeight = (31 * scale).sp
                         )
-                        Text(
+                        FormattedReaderText(
                             text = text,
+                            spans = block.itemSpans.getOrNull(index).orEmpty(),
+                            modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.bodyLarge,
                             fontFamily = fontFamily,
                             fontSize = (19 * scale).sp,

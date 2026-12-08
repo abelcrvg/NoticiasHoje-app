@@ -403,14 +403,29 @@ internal fun ArticleContent.toJson(): JSONObject {
             when (block) {
                 is ArticleBlock.Paragraph ->
                     JSONObject().put("type", "p").put("text", block.text)
+                        .put("spans", inlineSpansToJson(block.spans))
                 is ArticleBlock.Heading ->
                     JSONObject().put("type", "h").put("text", block.text)
                         .put("level", block.level)
+                        .put("spans", inlineSpansToJson(block.spans))
                 is ArticleBlock.Quote ->
                     JSONObject().put("type", "q").put("text", block.text)
+                        .put("spans", inlineSpansToJson(block.spans))
                 is ArticleBlock.ListBlock ->
                     JSONObject().put("type", "list").put("ordered", block.ordered)
                         .put("items", JSONArray(block.items))
+                        .put(
+                            "itemSpans",
+                            JSONArray().apply {
+                                block.items.indices.forEach { index ->
+                                    put(
+                                        inlineSpansToJson(
+                                            block.itemSpans.getOrNull(index).orEmpty()
+                                        )
+                                    )
+                                }
+                            }
+                        )
                 is ArticleBlock.Image ->
                     JSONObject().put("type", "img").put("url", block.url)
                         .put("caption", block.caption ?: "")
@@ -431,25 +446,96 @@ internal fun ArticleContent.toJson(): JSONObject {
         .put("blocks", blocksJson)
 }
 
+private fun inlineSpansToJson(spans: List<InlineTextSpan>): JSONArray =
+    JSONArray().apply {
+        for (span in spans) {
+            put(
+                JSONObject()
+                    .put("s", span.start)
+                    .put("e", span.end)
+                    .put("b", span.bold)
+                    .put("i", span.italic)
+                    .put("u", span.underline)
+                    .put("st", span.strikethrough)
+                    .apply {
+                        span.colorArgb?.let { put("c", it) }
+                        span.linkUrl?.takeIf { it.isNotBlank() }?.let { put("l", it) }
+                    }
+            )
+        }
+    }
+
+private fun inlineSpansFromJson(array: JSONArray?, textLength: Int): List<InlineTextSpan> {
+    if (array == null) return emptyList()
+    return List(array.length()) { index -> array.optJSONObject(index) }
+        .filterNotNull()
+        .mapNotNull { obj ->
+            val start = obj.optInt("s", -1).coerceIn(0, textLength)
+            val end = obj.optInt("e", -1).coerceIn(0, textLength)
+            if (start >= end) {
+                null
+            } else {
+                InlineTextSpan(
+                    start = start,
+                    end = end,
+                    bold = obj.optBoolean("b", false),
+                    italic = obj.optBoolean("i", false),
+                    underline = obj.optBoolean("u", false),
+                    strikethrough = obj.optBoolean("st", false),
+                    colorArgb = if (obj.has("c")) obj.optInt("c") else null,
+                    linkUrl = obj.optString("l").takeIf { it.isNotBlank() }
+                ).takeIf { it.hasStyle }
+            }
+        }
+}
+
 internal fun articleContentFromJson(obj: JSONObject): ArticleContent {
     val blocksJson = obj.optJSONArray("blocks") ?: JSONArray()
     val blocks = List(blocksJson.length()) { i ->
         val b = blocksJson.getJSONObject(i)
         when (b.optString("type")) {
-            "h" -> ArticleBlock.Heading(b.optString("text"), b.optInt("level", 2))
-            "q" -> ArticleBlock.Quote(b.optString("text"))
+            "h" -> {
+                val text = b.optString("text")
+                ArticleBlock.Heading(
+                    text,
+                    b.optInt("level", 2),
+                    inlineSpansFromJson(b.optJSONArray("spans"), text.length)
+                )
+            }
+            "q" -> {
+                val text = b.optString("text")
+                ArticleBlock.Quote(
+                    text,
+                    inlineSpansFromJson(b.optJSONArray("spans"), text.length)
+                )
+            }
             "list" -> {
-                val items = b.optJSONArray("items") ?: JSONArray()
+                val itemsJson = b.optJSONArray("items") ?: JSONArray()
+                val items = List(itemsJson.length()) { j -> itemsJson.optString(j) }
+                val itemSpansJson = b.optJSONArray("itemSpans")
                 ArticleBlock.ListBlock(
-                    items = List(items.length()) { j -> items.optString(j) },
-                    ordered = b.optBoolean("ordered", false)
+                    items = items,
+                    ordered = b.optBoolean("ordered", false),
+                    // Artigos antigos não têm itemSpans: abrem sem formatação.
+                    itemSpans = items.mapIndexed { index, item ->
+                        inlineSpansFromJson(
+                            itemSpansJson?.optJSONArray(index),
+                            item.length
+                        )
+                    }
                 )
             }
             "img" -> ArticleBlock.Image(
                 url = b.optString("url"),
                 caption = b.optString("caption").takeIf { it.isNotBlank() }
             )
-            else -> ArticleBlock.Paragraph(b.optString("text"))
+            else -> {
+                val text = b.optString("text")
+                ArticleBlock.Paragraph(
+                    text,
+                    inlineSpansFromJson(b.optJSONArray("spans"), text.length)
+                )
+            }
         }
     }
     return ArticleContent(

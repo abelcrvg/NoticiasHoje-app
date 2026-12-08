@@ -102,7 +102,11 @@ principal para a própria interface (Jetpack Compose), em camadas:
    internas em ordem, removendo menus, anúncios, relacionados,
    compartilhar, comentários e textos repetidos ou curtos demais.
 
-O corpo exibido é o mais completo entre JSON-LD e heurística; os demais
+O corpo exibido prefere a versão formatada do HTML quando ela é
+comparável à do JSON-LD; se o JSON-LD for bem mais completo, ele manda
+no texto e recebe a formatação dos blocos do HTML que casam com ele, sem
+duplicar parágrafos. `articleBody` com HTML também é extraído com
+formatação; em texto puro, o comportamento anterior continua. Os demais
 campos são completados entre as camadas. A tela mostra fonte, título,
 subtítulo, autor/data, imagem principal com legenda quando houver, barra
 de progresso de leitura e tipografia confortável nos temas claro/escuro,
@@ -187,6 +191,18 @@ Observações sobre as fontes novas:
   discreto "Ver original". Também dá para salvar para ler mais tarde e
   compartilhar. A barra de progresso usa o deslocamento real da rolagem
   (scroll atual / scroll máximo), chegando a 100% no fim do texto.
+- **Formatação inline preservada**: negrito (`<strong>`/`<b>` e
+  `font-weight` inline), itálico (`<em>`/`<i>` e `font-style`), cor do
+  texto (`style="color:..."` em hex/rgb/hsl/nomes comuns e
+  `<font color>`), sublinhado, tachado e links inline clicáveis
+  (abrem no navegador) aparecem no app como no site, inclusive
+  combinados, em parágrafos, subtítulos, citações e itens de lista. Os
+  trechos formatados são guardados como intervalos junto ao texto puro
+  (resumo, busca e tradução continuam usando o texto puro) e vão junto
+  no ler mais tarde offline; artigos antigos salvos sem formatação
+  continuam abrindo. A cor do site é ajustada só quando ficaria ilegível
+  no tema claro/escuro atual. No texto traduzido, a formatação inline é
+  omitida em vez de cair em trechos errados.
 - Menu inferior com abas **Início**, **Ler mais tarde**, **Lidas** e
   **Configurações**. Notícias lidas ficam em cinza na lista (imagem
   dessaturada) e podem ser marcadas como não lidas; ler mais tarde e
@@ -235,8 +251,8 @@ Observações sobre as fontes novas:
   feed existente ao ativar é marcado como já visto para não notificar
   o passado.
 - **Ler mais tarde offline**: ao salvar, o artigo extraído completo
-  (blocos e metadados; imagem por URL/cache) é baixado e guardado no
-  aparelho (até 50 artigos, com limite de tamanho), com selo "baixado"
+  (blocos com formatação inline e metadados; imagem por URL/cache) é
+  baixado e guardado no aparelho (até 50 artigos, com limite de tamanho), com selo "baixado"
   e abertura sem internet. Remover limpa o download; se o download
   falhar, o item continua salvo e baixa ao abrir com internet.
 - **Restauração de posição**: a lista principal reabre onde parou e o

@@ -42,16 +42,26 @@ class ArticleTranslator {
             val title = translator.translateText(content.title)
             val subtitle = content.subtitle?.let { translator.translateText(it) }
             val imageCaption = content.imageCaption?.let { translator.translateText(it) }
+            // Os intervalos de formatação valem para o texto original;
+            // no traduzido eles cairiam em trechos errados, então a
+            // tradução é exibida sem formatação inline.
             val blocks = content.blocks.map { block ->
                 when (block) {
-                    is ArticleBlock.Paragraph ->
-                        block.copy(text = translator.translateText(block.text))
-                    is ArticleBlock.Heading ->
-                        block.copy(text = translator.translateText(block.text))
-                    is ArticleBlock.Quote ->
-                        block.copy(text = translator.translateText(block.text))
+                    is ArticleBlock.Paragraph -> block.copy(
+                        text = translator.translateText(block.text),
+                        spans = emptyList()
+                    )
+                    is ArticleBlock.Heading -> block.copy(
+                        text = translator.translateText(block.text),
+                        spans = emptyList()
+                    )
+                    is ArticleBlock.Quote -> block.copy(
+                        text = translator.translateText(block.text),
+                        spans = emptyList()
+                    )
                     is ArticleBlock.ListBlock -> block.copy(
-                        items = block.items.map { translator.translateText(it) }
+                        items = block.items.map { translator.translateText(it) },
+                        itemSpans = block.items.map { emptyList() }
                     )
                     is ArticleBlock.Image -> block.copy(
                         caption = block.caption?.let { translator.translateText(it) }

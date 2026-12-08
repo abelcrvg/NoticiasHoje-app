@@ -142,12 +142,54 @@ data class RefreshProgress(
         else completedSources.toFloat() / totalSources.toFloat()
 }
 
+/**
+ * Trecho formatado dentro do texto puro de um bloco do leitor.
+ *
+ * [start] é inclusivo e [end] é exclusivo, nos índices do texto do bloco.
+ * O texto puro continua sendo a fonte para resumo, busca e tradução; os
+ * trechos só acrescentam a apresentação (negrito, itálico, cor etc.) que
+ * a matéria tinha no site. [colorArgb] guarda a cor do site em ARGB.
+ */
+data class InlineTextSpan(
+    val start: Int,
+    val end: Int,
+    val bold: Boolean = false,
+    val italic: Boolean = false,
+    val underline: Boolean = false,
+    val strikethrough: Boolean = false,
+    val colorArgb: Int? = null,
+    val linkUrl: String? = null
+) {
+    val hasStyle: Boolean
+        get() = bold || italic || underline || strikethrough ||
+            colorArgb != null || !linkUrl.isNullOrBlank()
+}
+
 /** Blocos do leitor nativo, na ordem editorial da matéria. */
 sealed interface ArticleBlock {
-    data class Paragraph(val text: String) : ArticleBlock
-    data class Heading(val text: String, val level: Int = 2) : ArticleBlock
-    data class Quote(val text: String) : ArticleBlock
-    data class ListBlock(val items: List<String>, val ordered: Boolean = false) : ArticleBlock
+    data class Paragraph(
+        val text: String,
+        val spans: List<InlineTextSpan> = emptyList()
+    ) : ArticleBlock
+
+    data class Heading(
+        val text: String,
+        val level: Int = 2,
+        val spans: List<InlineTextSpan> = emptyList()
+    ) : ArticleBlock
+
+    data class Quote(
+        val text: String,
+        val spans: List<InlineTextSpan> = emptyList()
+    ) : ArticleBlock
+
+    data class ListBlock(
+        val items: List<String>,
+        val ordered: Boolean = false,
+        /** Trechos formatados de cada item, na mesma ordem de [items]. */
+        val itemSpans: List<List<InlineTextSpan>> = emptyList()
+    ) : ArticleBlock
+
     data class Image(val url: String, val caption: String? = null) : ArticleBlock
 }
 

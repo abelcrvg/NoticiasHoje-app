@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.clickable
@@ -68,6 +69,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.VolumeUp
@@ -88,8 +90,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -97,6 +102,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
@@ -115,6 +121,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
@@ -128,10 +135,12 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -291,7 +300,50 @@ private fun NoticiasHojeTheme(
             isAppearanceLightNavigationBars = !dark
         }
     }
-    MaterialTheme(colorScheme = scheme, content = content)
+    MaterialTheme(colorScheme = scheme, shapes = AppShapes, content = content)
+}
+
+/** Cantos mais generosos em cards, menus e diálogos. */
+private val AppShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(32.dp)
+)
+
+/** Fonte com serifa usada nas manchetes, para um ar editorial de jornal. */
+private val HeadlineFont = FontFamily.Serif
+
+/** Marca no topo: "Notícias" em destaque, "Hoje" na cor primária e a data. */
+@Composable
+private fun BrandTitle() {
+    val primary = MaterialTheme.colorScheme.primary
+    val today = remember {
+        SimpleDateFormat("EEEE, d 'de' MMMM", Locale("pt", "BR"))
+            .format(Date())
+            .replaceFirstChar { it.uppercase() }
+    }
+    Column {
+        Text(
+            text = buildAnnotatedString {
+                append("Notícias ")
+                withStyle(SpanStyle(color = primary)) { append("Hoje") }
+            },
+            style = MaterialTheme.typography.titleLarge,
+            fontFamily = HeadlineFont,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = today,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
 
 /**
@@ -845,11 +897,7 @@ private fun NoticiasHojeApp(
                             style = MaterialTheme.typography.labelLarge
                         )
                     } else {
-                        Text(
-                            text = "Notícias Hoje",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        BrandTitle()
                     }
                 },
                 navigationIcon = {
@@ -865,18 +913,39 @@ private fun NoticiasHojeApp(
                             Icon(Icons.Filled.Refresh, contentDescription = "Atualizar notícias")
                         }
                     }
-                }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background
+                )
             )
         },
         bottomBar = {
             if (selected == null) {
-                NavigationBar {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer
+                ) {
                     AppTab.entries.forEach { item ->
                         NavigationBarItem(
                             selected = tab == item,
                             onClick = { tab = item },
                             icon = { Icon(item.icon, contentDescription = item.label) },
-                            label = { Text(item.label, maxLines = 1) }
+                            label = {
+                                Text(
+                                    item.label,
+                                    maxLines = 1,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (tab == item) {
+                                        FontWeight.Bold
+                                    } else {
+                                        FontWeight.Medium
+                                    }
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                            )
                         )
                     }
                 }
@@ -1381,6 +1450,13 @@ private fun HomeScreen(
                 }
             },
             singleLine = true,
+            shape = RoundedCornerShape(28.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = Color.Transparent
+            ),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { recordSearchHistory() })
         )
@@ -1616,13 +1692,15 @@ private fun HomeScreen(
                             )
                         }
                     }
-                    items(
+                    itemsIndexed(
                         shownGroups,
-                        key = { it.primary.link },
-                        contentType = { "noticia" }
-                    ) { group ->
+                        key = { _, group -> group.primary.link },
+                        contentType = { _, _ -> "noticia" }
+                    ) { index, group ->
                         val item = group.primary
                         NewsCard(
+                            featured = index == 0 && query.isBlank() &&
+                                !item.imageUrl.isNullOrBlank(),
                             item = item,
                             isSaved = item.link in savedLinks,
                             isRead = item.link in readLinks,
@@ -1905,79 +1983,128 @@ private fun DailyBriefingCard(
     readLinks: Set<String>,
     onOpen: (NewsItem) -> Unit
 ) {
+    val primary = MaterialTheme.colorScheme.primary
     Card(
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
-        )
+        shape = RoundedCornerShape(24.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(1.dp, primary.copy(alpha = 0.25f))
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                text = "Briefing do dia",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary
-            )
-            Text(
-                text = "Destaques das páginas iniciais, histórias em várias " +
-                    "fontes e suas palavras seguidas.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            val bySection = remember(entries) { entries.groupBy { it.section } }
-            bySection.forEach { (section, sectionEntries) ->
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = section.label.uppercase(Locale("pt", "BR")),
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+        Box(
+            modifier = Modifier.background(
+                Brush.verticalGradient(
+                    listOf(
+                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    )
                 )
-                sectionEntries.forEach { entry ->
-                    val item = entry.item
-                    val isRead = item.link in readLinks
-                    Column(
+            )
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onOpen(item) }
-                            .padding(vertical = 6.dp)
+                            .size(40.dp)
+                            .background(primary, CircleShape),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isRead) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                        Icon(
+                            Icons.Filled.WbSunny,
+                            contentDescription = null,
+                            modifier = Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onPrimary
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            SourceNameLabel(
-                                sourceName = item.sourceName,
-                                isRead = isRead
+                    }
+                    Spacer(Modifier.width(12.dp))
+                    Column {
+                        Text(
+                            text = "Briefing do dia",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontFamily = HeadlineFont,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Destaques, histórias em várias fontes e " +
+                                "suas palavras seguidas.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                val bySection = remember(entries) { entries.groupBy { it.section } }
+                bySection.forEach { (section, sectionEntries) ->
+                    Spacer(Modifier.height(14.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(14.dp)
+                                .background(primary, RoundedCornerShape(2.dp))
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = section.label.uppercase(Locale("pt", "BR")),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.sp,
+                            color = primary
+                        )
+                    }
+                    sectionEntries.forEachIndexed { index, entry ->
+                        val item = entry.item
+                        val isRead = item.link in readLinks
+                        if (index > 0) {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outlineVariant
+                                    .copy(alpha = 0.45f)
                             )
-                            val details = listOfNotNull(
-                                formatTime(
-                                    item.publishedAtMillis,
-                                    item.publishedAtVerified
-                                ),
-                                if (entry.group.sourceCount > 1) {
-                                    "${entry.group.sourceCount} fontes"
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onOpen(item) }
+                                .padding(vertical = 9.dp)
+                        ) {
+                            Text(
+                                text = item.title,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontFamily = HeadlineFont,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (isRead) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
                                 } else {
-                                    null
+                                    MaterialTheme.colorScheme.onSurface
                                 },
-                                entry.followedKeyword?.let { "★ $it" },
-                                if (isRead) "lida" else null
-                            ).joinToString(" • ")
-                            if (details.isNotBlank()) {
-                                Text(
-                                    text = " • $details",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                SourceNameLabel(
+                                    sourceName = item.sourceName,
+                                    isRead = isRead
                                 )
+                                val details = listOfNotNull(
+                                    formatTime(
+                                        item.publishedAtMillis,
+                                        item.publishedAtVerified
+                                    ),
+                                    if (entry.group.sourceCount > 1) {
+                                        "${entry.group.sourceCount} fontes"
+                                    } else {
+                                        null
+                                    },
+                                    entry.followedKeyword?.let { "★ $it" },
+                                    if (isRead) "lida" else null
+                                ).joinToString(" • ")
+                                if (details.isNotBlank()) {
+                                    Text(
+                                        text = " • $details",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
@@ -2003,12 +2130,43 @@ private fun SavedListScreen(
     if (items.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Column(
-                modifier = Modifier.padding(24.dp),
+                modifier = Modifier.padding(32.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
-                Text(emptyMessage, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Box(
+                    modifier = Modifier
+                        .size(88.dp)
+                        .background(
+                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                            CircleShape
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (title == "Lidas") {
+                            Icons.Filled.DoneAll
+                        } else {
+                            Icons.Filled.Bookmark
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(40.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
+                }
+                Spacer(Modifier.height(18.dp))
+                Text(
+                    title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontFamily = HeadlineFont,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    emptyMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         }
         return
@@ -2047,7 +2205,21 @@ private fun SavedListScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "titulo-lista", contentType = "titulo") {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            Row(verticalAlignment = Alignment.Bottom) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    fontFamily = HeadlineFont,
+                    fontWeight = FontWeight.ExtraBold
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = if (items.size == 1) "1 notícia" else "${items.size} notícias",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(bottom = 3.dp)
+                )
+            }
         }
         items(
             shownItems,
@@ -2085,7 +2257,8 @@ private fun NewsCard(
     onOpenOther: (NewsItem) -> Unit = {},
     onToggleSavedOther: (NewsItem) -> Unit = {},
     followedKeyword: String? = null,
-    isDownloaded: Boolean = false
+    isDownloaded: Boolean = false,
+    featured: Boolean = false
 ) {
     var groupExpanded by remember(item.link) { mutableStateOf(false) }
     // Notícia lida fica em cinza: textos esmaecidos e imagem dessaturada.
@@ -2101,12 +2274,23 @@ private fun NewsCard(
 
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onOpen),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(
+            1.dp,
+            if (followedKeyword != null && !isRead) {
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+            }
+        ),
         colors = if (followedKeyword != null && !isRead) {
             CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.secondaryContainer
             )
         } else {
-            CardDefaults.cardColors()
+            CardDefaults.cardColors(
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            )
         }
     ) {
         Column {
@@ -2116,9 +2300,9 @@ private fun NewsCard(
                     referer = item.link,
                     contentDescription = null,
                     modifier = Modifier.fillMaxWidth(),
-                    targetWidthPx = 900,
-                    targetHeightPx = 506,
-                    aspectRatio = 16f / 9f,
+                    targetWidthPx = if (featured) 1200 else 900,
+                    targetHeightPx = if (featured) 675 else 506,
+                    aspectRatio = if (featured) 3f / 2f else 16f / 9f,
                     alpha = if (isRead) 0.72f else 1f,
                     colorFilter = if (isRead) readImageColorFilter else null
                 )
@@ -2158,8 +2342,14 @@ private fun NewsCard(
                 }
                 Text(
                     text = item.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    style = if (featured) {
+                        MaterialTheme.typography.headlineSmall
+                    } else {
+                        MaterialTheme.typography.titleMedium
+                    },
+                    fontFamily = HeadlineFont,
+                    fontWeight = FontWeight.Bold,
+                    lineHeight = if (featured) 32.sp else 24.sp,
                     color = titleColor
                 )
                 if (item.summary.isNotBlank()) {
@@ -2173,17 +2363,32 @@ private fun NewsCard(
                     )
                 }
                 Spacer(Modifier.height(8.dp))
-                val metaText = remember(item, isRead) {
+                val metaRest = remember(item, isRead) {
                     listOfNotNull(
-                        item.category.label,
                         formatTime(item.publishedAtMillis, item.publishedAtVerified),
                         if (item.fromFallback) "via fonte alternativa" else null,
                         if (isRead) "lida" else null
                     ).joinToString(" • ")
                 }
+                val categoryColor = if (isRead) {
+                    secondaryColor
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
                 Text(
-                    text = metaText,
-                    style = MaterialTheme.typography.bodySmall,
+                    text = buildAnnotatedString {
+                        withStyle(
+                            SpanStyle(
+                                color = categoryColor,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            )
+                        ) {
+                            append(item.category.label.uppercase(Locale("pt", "BR")))
+                        }
+                        if (metaRest.isNotEmpty()) append("   •   $metaRest")
+                    },
+                    style = MaterialTheme.typography.labelSmall,
                     color = secondaryColor
                 )
                 if (followedKeyword != null || isDownloaded || groupOthers.isNotEmpty()) {

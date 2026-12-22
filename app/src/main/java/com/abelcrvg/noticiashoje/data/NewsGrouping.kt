@@ -88,17 +88,35 @@ fun groupSimilarNews(
         }
     }
 
-    return groups.map { group ->
-        // Um item por fonte dentro do grupo (o primeiro na ordem do feed).
-        val uniqueBySource = group.map { it.item }
-            .distinctBy { it.sourceName.lowercase(Locale.ROOT) }
-        val primary = uniqueBySource.firstOrNull { it.link !in readLinks }
-            ?: uniqueBySource.first()
-        NewsGroup(
-            primary = primary,
-            others = uniqueBySource.filterNot { it.link == primary.link }
-        )
+    // Um grupo pode juntar, por "ponte" com outra fonte, duas matérias
+    // DIFERENTES da mesma fonte (ex.: pré-jogo e gols no ge, ambas
+    // parecidas com a mesma manchete do UOL). Antes só a primeira de cada
+    // fonte sobrevivia e as demais sumiam do feed sem aviso. Agora o
+    // grupo mostra uma matéria por fonte e as repetidas da mesma fonte
+    // viram cards próprios, na posição que já ocupavam no feed.
+    val orderByLink = HashMap<String, Int>(deduped.size * 2)
+    deduped.forEachIndexed { index, item ->
+        orderByLink.putIfAbsent(item.link, index)
     }
+    val ordered = ArrayList<Pair<Int, NewsGroup>>(groups.size)
+    for (group in groups) {
+        val bySource = group.map { it.item }
+            .groupBy { it.sourceName.lowercase(Locale.ROOT) }
+        val firstPerSource = bySource.values.map { it.first() }
+        val sameSourceExtras = bySource.values.flatMap { it.drop(1) }
+        val primary = firstPerSource.firstOrNull { it.link !in readLinks }
+            ?: firstPerSource.first()
+        val groupOrder = group.minOf { orderByLink[it.item.link] ?: Int.MAX_VALUE }
+        ordered += groupOrder to NewsGroup(
+            primary = primary,
+            others = firstPerSource.filterNot { it.link == primary.link }
+        )
+        for (extra in sameSourceExtras) {
+            ordered += (orderByLink[extra.link] ?: groupOrder) to
+                NewsGroup(primary = extra)
+        }
+    }
+    return ordered.sortedBy { it.first }.map { it.second }
 }
 
 /**

@@ -747,7 +747,13 @@ class NewsRepository(context: Context) {
         var nextPosition = 0
         var requests = 0
         for (supplement in queue) {
-            if (uniqueCount() >= TARGET_ITEMS_PER_SOURCE) break
+            // A homepage é uma seleção editorial: mesmo com muitos links,
+            // ela não traz o fluxo cronológico. Por isso os primeiros
+            // complementos (RSS geral e "últimas notícias") sempre rodam;
+            // só os extras respeitam a meta de itens únicos.
+            if (requests >= ALWAYS_FETCH_SUPPLEMENTS &&
+                uniqueCount() >= TARGET_ITEMS_PER_SOURCE
+            ) break
             if (requests >= MAX_SUPPLEMENTS_PER_SOURCE) break
             requests++
             delay(SUPPLEMENT_SPACING_MILLIS)
@@ -827,7 +833,7 @@ class NewsRepository(context: Context) {
     companion object {
         private const val REQUEST_SPACING_MILLIS = 450L
         /** Fontes buscadas ao mesmo tempo (complementos seguem em sequência). */
-        private const val MAX_PARALLEL_SOURCES = 3
+        private const val MAX_PARALLEL_SOURCES = 4
         private const val START_STAGGER_MILLIS = 200L
         private const val MIN_SOURCES_FOR_PARTIAL = 2
         private const val PARTIAL_MIN_INTERVAL_MILLIS = 1_200L
@@ -836,9 +842,11 @@ class NewsRepository(context: Context) {
         private const val SUPPLEMENT_SPACING_MILLIS = 250L
         private const val RETRY_DELAY_MILLIS = 1_100L
         /** Meta de itens únicos por fonte ao complementar a quantidade. */
-        private const val TARGET_ITEMS_PER_SOURCE = 60
+        private const val TARGET_ITEMS_PER_SOURCE = 80
+        /** Complementos buscados sempre, mesmo com a meta já atingida. */
+        private const val ALWAYS_FETCH_SUPPLEMENTS = 2
         /** Teto de requisições complementares por fonte em cada atualização. */
-        private const val MAX_SUPPLEMENTS_PER_SOURCE = 4
+        private const val MAX_SUPPLEMENTS_PER_SOURCE = 6
         private const val MAX_ENRICH_ITEMS = 10
         private const val MAX_ENRICH_POSITION = 3
         private const val MAX_ENRICH_BUDGET_MILLIS = 9_000L

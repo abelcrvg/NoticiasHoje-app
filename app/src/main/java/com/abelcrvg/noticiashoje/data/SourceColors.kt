@@ -30,6 +30,15 @@ fun sourceBrandColorArgb(sourceName: String): Int? {
         name.startsWith("ign") -> 0xFFF0162F.toInt() // vermelho do IGN
         name.startsWith("gamevicio") -> 0xFFF06400.toInt() // laranja forte
         name.startsWith("voxel") -> 0xFFA100F2.toInt() // roxo vivo
+        name.startsWith("folha") -> 0xFF2D6CB5.toInt() // azul
+        name.startsWith("poder360") -> 0xFFC2185B.toInt() // magenta
+        name.startsWith("metropoles") -> 0xFFD84315.toInt() // laranja-avermelhado
+        name.startsWith("dw") -> 0xFF0277BD.toInt() // azul DW
+        name.startsWith("exame") -> 0xFF5D4037.toInt() // marrom
+        name.startsWith("espn") -> 0xFFD00000.toInt() // vermelho ESPN
+        name.startsWith("olhar digital") -> 0xFF009688.toInt() // verde-água
+        name.startsWith("adrenaline") -> 0xFFFFA000.toInt() // âmbar
+        name.startsWith("nintendo blast") -> 0xFFE60012.toInt() // vermelho Nintendo
         else -> null
     }
 }

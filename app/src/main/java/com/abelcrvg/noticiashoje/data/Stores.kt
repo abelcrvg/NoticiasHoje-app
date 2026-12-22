@@ -523,7 +523,7 @@ class FeedCacheStore(context: Context) {
 
     companion object {
         /** Teto global do feed salvo (todas as fontes). */
-        const val MAX_ITEMS = 960
+        const val MAX_ITEMS = 1400
         /** Teto por fonte, para uma fonte não dominar o cache inteiro. */
         const val MAX_ITEMS_PER_SOURCE = 80
         /** Mínimo retido por fonte antes de preencher o restante do teto. */

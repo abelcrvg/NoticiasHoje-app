@@ -83,6 +83,13 @@ data class SourceConfig(
     val requiredPathPrefixHostSuffix: String? = null,
     /** Se definido, só aceita links cujo caminho contém este trecho (ex.: "/noticia/"). */
     val requiredPathContains: String? = null,
+    /**
+     * Outros trechos aceitos mesmo sem [requiredPathContains]. Ex.: no G1 e
+     * no ge, as coberturas ao vivo ficam em "/ao-vivo/" e não têm
+     * "/noticia/" no caminho, então eram descartadas justamente nas
+     * notícias mais quentes do dia.
+     */
+    val alsoAllowedPathFragments: List<String> = emptyList(),
     /** Trechos de caminho rejeitados (blogs, colunas, tags, vídeos etc.). */
     val excludedPathFragments: List<String> = emptyList(),
     /**

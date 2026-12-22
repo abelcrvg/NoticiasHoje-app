@@ -137,6 +137,22 @@ e complementos opcionais.
 | IGN Brasil | Jogos | https://br.ign.com/ | RSS geral; página de notícias; Google News `site:br.ign.com` |
 | GameVicio | Jogos | https://www.gamevicio.com/ | RSS geral; RSS páginas 2 e 3; página 2 da listagem |
 | Voxel | Jogos | https://www.tecmundo.com.br/voxel | Google News `site:tecmundo.com.br/voxel`; últimas notícias do Voxel; Google News Voxel games |
+| Folha de S.Paulo | Geral | https://www.folha.uol.com.br/ | RSS Em cima da hora; RSS de Mercado; RSS de Mundo; Google News `site:folha.uol.com.br` |
+| Poder360 | Brasil | https://www.poder360.com.br/ | RSS geral; RSS páginas 2 e 3 (`?paged=`) |
+| Metrópoles | Geral | https://www.metropoles.com/ | Google News `site:metropoles.com`; RSS do portal |
+| DW Brasil | Mundo | https://www.dw.com/pt-br/ | Google News `site:dw.com/pt-br`; RSS da DW Brasil |
+| Exame | Brasil | https://exame.com/ | Google News `site:exame.com`; RSS geral; RSS página 2 |
+| ESPN Brasil | Esportes | https://www.espn.com.br/ | Google News `site:espn.com.br`; RSS de notícias; editoria de Futebol |
+| Olhar Digital | Tecnologia | https://olhardigital.com.br/ | RSS geral; RSS páginas 2 e 3 |
+| Adrenaline | Tecnologia | https://adrenaline.com.br/ | RSS geral; RSS página 2; Google News `site:adrenaline.com.br` |
+| Nintendo Blast | Jogos | https://www.nintendoblast.com.br/ | RSS geral; RSS página 2; Google News `site:nintendoblast.com.br` |
+
+Diagnóstico da varredura: em Configurações > Saúde das fontes, cada fonte
+mostra quantos links da homepage foram lidos, quantas notícias foram
+aceitas e uma amostra de links do próprio portal com cara de manchete que
+as regras de caminho ignoraram (vale só para a última varredura da sessão).
+Fontes que precisam aceitar mais de um formato de matéria usam
+`alsoAllowedPathFragments` (ex.: `/ao-vivo/` no G1 e no ge).
 
 Observações sobre as fontes novas:
 

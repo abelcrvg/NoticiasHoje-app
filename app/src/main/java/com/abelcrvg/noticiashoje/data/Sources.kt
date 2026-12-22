@@ -15,6 +15,14 @@ package com.abelcrvg.noticiashoje.data
  */
 object NewsSources {
 
+    /**
+     * Consulta pública do Google News restrita a um domínio/caminho.
+     * Serve de rede de segurança quando o portal não tem RSS confiável.
+     */
+    private fun googleNewsSite(site: String): String =
+        "https://news.google.com/rss/search?q=site%3A" +
+            site.replace("/", "%2F") + "&hl=pt-BR&gl=BR&ceid=BR%3Apt-419"
+
     val all: List<SourceConfig> = listOf(
         // ---- Notícias gerais -------------------------------------------------
         SourceConfig(
@@ -23,12 +31,18 @@ object NewsSources {
             hostSuffixes = listOf("g1.globo.com"),
             defaultCategory = Category.GERAL,
             requiredPathContains = "/noticia/",
+            alsoAllowedPathFragments = listOf("/ao-vivo/"),
             fallbackRssUrl = "https://g1.globo.com/rss/g1/",
             fallbackLabel = "RSS do G1",
             supplements = listOf(
                 SupplementSource(
                     "https://g1.globo.com/ultimas-noticias/",
                     SupplementKind.LISTING, "Últimas notícias do G1"
+                ),
+                // Continuação do feed da homepage ("Veja mais").
+                SupplementSource(
+                    "https://g1.globo.com/index/feed/pagina-2.ghtml",
+                    SupplementKind.LISTING, "Feed da homepage do G1 (página 2)"
                 ),
                 SupplementSource(
                     "https://g1.globo.com/rss/g1/politica/",
@@ -139,6 +153,112 @@ object NewsSources {
             )
         ),
 
+        SourceConfig(
+            name = "Folha de S.Paulo",
+            homepageUrl = "https://www.folha.uol.com.br/",
+            hostSuffixes = listOf("folha.uol.com.br"),
+            defaultCategory = Category.GERAL,
+            excludedPathFragments = listOf(
+                "/opiniao/", "/colunas/", "/colunistas/", "/blogs/",
+                "/folhinha/", "/videos/", "/podcasts/", "/fsp/", "/acervo/"
+            ),
+            fallbackRssUrl = "https://feeds.folha.uol.com.br/emcimadahora/rss091.xml",
+            fallbackLabel = "RSS da Folha (Em cima da hora)",
+            supplements = listOf(
+                SupplementSource(
+                    "https://feeds.folha.uol.com.br/mercado/rss091.xml",
+                    SupplementKind.RSS, "RSS de Mercado da Folha"
+                ),
+                SupplementSource(
+                    "https://feeds.folha.uol.com.br/mundo/rss091.xml",
+                    SupplementKind.RSS, "RSS de Mundo da Folha"
+                ),
+                SupplementSource(
+                    googleNewsSite("folha.uol.com.br"),
+                    SupplementKind.RSS, "Google News (site:folha.uol.com.br)"
+                )
+            ),
+            assumeSaoPauloTimeZone = true
+        ),
+        SourceConfig(
+            name = "Poder360",
+            homepageUrl = "https://www.poder360.com.br/",
+            hostSuffixes = listOf("poder360.com.br"),
+            defaultCategory = Category.BRASIL,
+            excludedPathFragments = listOf(
+                "/author/", "/candidato/", "/videos/", "/video/", "/podcasts/"
+            ),
+            fallbackRssUrl = "https://www.poder360.com.br/feed/",
+            fallbackLabel = "RSS do Poder360",
+            supplements = listOf(
+                SupplementSource(
+                    "https://www.poder360.com.br/feed/?paged=2",
+                    SupplementKind.RSS, "RSS do Poder360 (página 2)"
+                ),
+                SupplementSource(
+                    "https://www.poder360.com.br/feed/?paged=3",
+                    SupplementKind.RSS, "RSS do Poder360 (página 3)"
+                )
+            ),
+            assumeSaoPauloTimeZone = true
+        ),
+        SourceConfig(
+            name = "Metrópoles",
+            homepageUrl = "https://www.metropoles.com/",
+            hostSuffixes = listOf("metropoles.com"),
+            defaultCategory = Category.GERAL,
+            excludedPathFragments = listOf(
+                "/colunas/", "/videos/", "/video/", "/podcasts/", "/guia/"
+            ),
+            fallbackRssUrl = googleNewsSite("metropoles.com"),
+            fallbackLabel = "Google News (site:metropoles.com)",
+            supplements = listOf(
+                SupplementSource(
+                    "https://www.metropoles.com/feed",
+                    SupplementKind.RSS, "RSS do Metrópoles"
+                )
+            ),
+            assumeSaoPauloTimeZone = true
+        ),
+        SourceConfig(
+            name = "DW Brasil",
+            homepageUrl = "https://www.dw.com/pt-br/",
+            hostSuffixes = listOf("dw.com"),
+            defaultCategory = Category.MUNDO,
+            requiredPathContains = "/pt-br/",
+            excludedPathFragments = listOf("/video", "/podcast", "/audio"),
+            fallbackRssUrl = googleNewsSite("dw.com/pt-br"),
+            fallbackLabel = "Google News (site:dw.com/pt-br)",
+            supplements = listOf(
+                SupplementSource(
+                    "https://rss.dw.com/xml/rss-br-all",
+                    SupplementKind.RSS, "RSS da DW Brasil"
+                )
+            )
+        ),
+        SourceConfig(
+            name = "Exame",
+            homepageUrl = "https://exame.com/",
+            hostSuffixes = listOf("exame.com"),
+            defaultCategory = Category.BRASIL,
+            excludedPathFragments = listOf(
+                "/colunistas/", "/videos/", "/podcast", "/newsletters/", "/exame-in/"
+            ),
+            fallbackRssUrl = googleNewsSite("exame.com"),
+            fallbackLabel = "Google News (site:exame.com)",
+            supplements = listOf(
+                SupplementSource(
+                    "https://exame.com/feed/",
+                    SupplementKind.RSS, "RSS da Exame"
+                ),
+                SupplementSource(
+                    "https://exame.com/feed/?paged=2",
+                    SupplementKind.RSS, "RSS da Exame (página 2)"
+                )
+            ),
+            assumeSaoPauloTimeZone = true
+        ),
+
         // ---- Esportes ---------------------------------------------------------
         SourceConfig(
             name = "ge — Globo Esporte",
@@ -146,6 +266,7 @@ object NewsSources {
             hostSuffixes = listOf("ge.globo.com"),
             defaultCategory = Category.ESPORTES,
             requiredPathContains = "/noticia/",
+            alsoAllowedPathFragments = listOf("/ao-vivo/"),
             // Não foi encontrado um RSS direto confiável do ge; o fallback
             // é a consulta pública do Google News restrita ao domínio.
             fallbackRssUrl = "https://news.google.com/rss/search?q=site%3Age.globo.com&hl=pt-BR&gl=BR&ceid=BR%3Apt-419",
@@ -155,9 +276,41 @@ object NewsSources {
                     "https://ge.globo.com/futebol/",
                     SupplementKind.LISTING, "Editoria de Futebol do ge"
                 ),
+                // Continuação do feed da homepage ("Veja mais").
+                SupplementSource(
+                    "https://ge.globo.com/index/feed/pagina-2.ghtml",
+                    SupplementKind.LISTING, "Feed da homepage do ge (página 2)"
+                ),
+                SupplementSource(
+                    "https://ge.globo.com/index/feed/pagina-3.ghtml",
+                    SupplementKind.LISTING, "Feed da homepage do ge (página 3)"
+                ),
                 SupplementSource(
                     "https://news.google.com/rss/search?q=site%3Age.globo.com%2Ffutebol&hl=pt-BR&gl=BR&ceid=BR%3Apt-419",
                     SupplementKind.RSS, "Google News (site:ge.globo.com/futebol)"
+                )
+            ),
+            assumeSaoPauloTimeZone = true
+        ),
+
+        SourceConfig(
+            name = "ESPN Brasil",
+            homepageUrl = "https://www.espn.com.br/",
+            hostSuffixes = listOf("espn.com.br"),
+            defaultCategory = Category.ESPORTES,
+            // Matérias da ESPN têm sempre "/_/id/<número>/" no caminho.
+            requiredPathContains = "/id/",
+            excludedPathFragments = listOf("/video/", "/blogs/", "/fantasy/"),
+            fallbackRssUrl = googleNewsSite("espn.com.br"),
+            fallbackLabel = "Google News (site:espn.com.br)",
+            supplements = listOf(
+                SupplementSource(
+                    "https://www.espn.com.br/espn/rss/news",
+                    SupplementKind.RSS, "RSS da ESPN Brasil"
+                ),
+                SupplementSource(
+                    "https://www.espn.com.br/futebol/",
+                    SupplementKind.LISTING, "Editoria de Futebol da ESPN Brasil"
                 )
             ),
             assumeSaoPauloTimeZone = true
@@ -240,6 +393,47 @@ object NewsSources {
             assumeSaoPauloTimeZone = true
         ),
 
+        SourceConfig(
+            name = "Olhar Digital",
+            homepageUrl = "https://olhardigital.com.br/",
+            hostSuffixes = listOf("olhardigital.com.br"),
+            defaultCategory = Category.TECNOLOGIA,
+            excludedPathFragments = listOf("/videos/", "/video/", "/podcast", "/colunistas/"),
+            fallbackRssUrl = "https://olhardigital.com.br/feed/",
+            fallbackLabel = "RSS do Olhar Digital",
+            supplements = listOf(
+                SupplementSource(
+                    "https://olhardigital.com.br/feed/?paged=2",
+                    SupplementKind.RSS, "RSS do Olhar Digital (página 2)"
+                ),
+                SupplementSource(
+                    "https://olhardigital.com.br/feed/?paged=3",
+                    SupplementKind.RSS, "RSS do Olhar Digital (página 3)"
+                )
+            ),
+            assumeSaoPauloTimeZone = true
+        ),
+        SourceConfig(
+            name = "Adrenaline",
+            homepageUrl = "https://adrenaline.com.br/",
+            hostSuffixes = listOf("adrenaline.com.br"),
+            defaultCategory = Category.TECNOLOGIA,
+            excludedPathFragments = listOf("/videos/", "/video/", "/podcast", "/review-"),
+            fallbackRssUrl = "https://adrenaline.com.br/feed/",
+            fallbackLabel = "RSS do Adrenaline",
+            supplements = listOf(
+                SupplementSource(
+                    "https://adrenaline.com.br/feed/?paged=2",
+                    SupplementKind.RSS, "RSS do Adrenaline (página 2)"
+                ),
+                SupplementSource(
+                    googleNewsSite("adrenaline.com.br"),
+                    SupplementKind.RSS, "Google News (site:adrenaline.com.br)"
+                )
+            ),
+            assumeSaoPauloTimeZone = true
+        ),
+
         // ---- Jogos ------------------------------------------------------------
         SourceConfig(
             name = "IGN Brasil",
@@ -306,6 +500,26 @@ object NewsSources {
                 SupplementSource(
                     "https://news.google.com/rss/search?q=site%3Atecmundo.com.br%2Fvoxel%20games&hl=pt-BR&gl=BR&ceid=BR%3Apt-419",
                     SupplementKind.RSS, "Google News (Voxel games)"
+                )
+            ),
+            assumeSaoPauloTimeZone = true
+        ),
+        SourceConfig(
+            name = "Nintendo Blast",
+            homepageUrl = "https://www.nintendoblast.com.br/",
+            hostSuffixes = listOf("nintendoblast.com.br"),
+            defaultCategory = Category.JOGOS,
+            excludedPathFragments = listOf("/videos/", "/podcast", "/tag/"),
+            fallbackRssUrl = "https://www.nintendoblast.com.br/feed",
+            fallbackLabel = "RSS do Nintendo Blast",
+            supplements = listOf(
+                SupplementSource(
+                    "https://www.nintendoblast.com.br/feed?paged=2",
+                    SupplementKind.RSS, "RSS do Nintendo Blast (página 2)"
+                ),
+                SupplementSource(
+                    googleNewsSite("nintendoblast.com.br"),
+                    SupplementKind.RSS, "Google News (site:nintendoblast.com.br)"
                 )
             ),
             assumeSaoPauloTimeZone = true

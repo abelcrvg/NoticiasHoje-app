@@ -188,6 +188,7 @@ import com.abelcrvg.noticiashoje.data.SearchHistoryStore
 import com.abelcrvg.noticiashoje.data.SearchPeriod
 import com.abelcrvg.noticiashoje.data.SearchPeriodFilter
 import com.abelcrvg.noticiashoje.data.SettingsStore
+import com.abelcrvg.noticiashoje.data.ScanDiagnostics
 import com.abelcrvg.noticiashoje.data.SourceHealth
 import com.abelcrvg.noticiashoje.data.SourceHealthStatus
 import com.abelcrvg.noticiashoje.data.SourceHealthStore
@@ -302,6 +303,13 @@ private fun NoticiasHojeTheme(
     }
     MaterialTheme(colorScheme = scheme, shapes = AppShapes, content = content)
 }
+
+/**
+ * Idade do feed salvo a partir da qual abrir o app dispara uma varredura
+ * em segundo plano. Use Long.MAX_VALUE para voltar a atualizar só no
+ * toque em "Atualizar".
+ */
+private const val AUTO_REFRESH_AFTER_MILLIS = 30L * 60 * 1000
 
 /** Cantos mais generosos em cards, menus e diálogos. */
 private val AppShapes = Shapes(
@@ -785,6 +793,14 @@ private fun NoticiasHojeApp(
             refresh(force = false, sourcesOverride = initialSources)
         } else {
             loading = false
+            // A lista salva aparece na hora; se já tem mais de
+            // AUTO_REFRESH_AFTER_MILLIS, uma varredura roda em segundo
+            // plano e as notícias novas entram por cima, sem spinner.
+            val cacheAge = System.currentTimeMillis() -
+                (initialCachedResult?.fetchedAtMillis ?: 0L)
+            if (cacheAge > AUTO_REFRESH_AFTER_MILLIS) {
+                refresh(force = true, sourcesOverride = initialSources)
+            }
         }
     }
 
@@ -3038,6 +3054,40 @@ private fun SourceHealthSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                val scan = ScanDiagnostics.get(health.sourceName)
+                if (scan != null) {
+                    var showIgnored by remember(health.sourceName) {
+                        mutableStateOf(false)
+                    }
+                    Text(
+                        text = "Homepage: ${scan.linksRead} links lidos • " +
+                            "${scan.accepted} notícias aceitas • " +
+                            "${scan.ignoredHeadlineLike} com cara de manchete " +
+                            "ignorados",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (scan.ignoredSamples.isNotEmpty()) {
+                        TextButton(onClick = { showIgnored = !showIgnored }) {
+                            Text(
+                                if (showIgnored) {
+                                    "Ocultar amostra"
+                                } else {
+                                    "Ver amostra do que foi ignorado"
+                                }
+                            )
+                        }
+                        if (showIgnored) {
+                            scan.ignoredSamples.forEach { (headline, path) ->
+                                Text(
+                                    text = "• $headline\n   $path",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
                 if (health.status == SourceHealthStatus.FAILED &&
                     !health.failureMessage.isNullOrBlank()
                 ) {

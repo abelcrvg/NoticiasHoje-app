@@ -40,7 +40,7 @@ interface NewsSourceAdapter {
     suspend fun fetch(): List<NewsItem>
 }
 
-private const val USER_AGENT = "NoticiasHoje/0.6.6 (prototipo Android; leitor nativo com atribuicao da fonte)"
+private const val USER_AGENT = "NoticiasHoje/0.7.1 (prototipo Android; leitor nativo com atribuicao da fonte)"
 
 /** Corpo baixado e URL final depois dos redirecionamentos HTTP. */
 internal data class HttpGetResult(val body: String, val finalUrl: String)
@@ -263,7 +263,12 @@ private fun responseCharset(contentType: String?, bytes: ByteArray): Charset {
     val fromMeta = Regex(
         """(?i)<meta[^>]+charset\s*=\s*["']?\s*([a-zA-Z0-9._-]+)"""
     ).find(head)?.groupValues?.getOrNull(1)
-    return charsetOrNull(fromMeta) ?: Charsets.UTF_8
+    charsetOrNull(fromMeta)?.let { return it }
+    // Feed XML declara o charset no prólogo: <?xml ... encoding="..."?>
+    val fromXmlProlog = Regex(
+        """(?i)^\s*<\?xml[^>]*encoding\s*=\s*["']([a-zA-Z0-9._-]+)["']"""
+    ).find(head)?.groupValues?.getOrNull(1)
+    return charsetOrNull(fromXmlProlog) ?: Charsets.UTF_8
 }
 
 private fun charsetOrNull(name: String?): Charset? =
@@ -662,14 +667,19 @@ internal fun assumeSaoPauloTimeZoneFor(item: NewsItem): Boolean {
     val knownSources = setOf(
         "G1", "UOL Notícias", "CNN Brasil", "Agência Brasil",
         "ge — Globo Esporte", "Tecnoblog", "Canaltech", "TecMundo",
-        "IGN Brasil", "GameVicio", "Voxel"
+        "IGN Brasil", "GameVicio", "Voxel", "Folha de S.Paulo", "Poder360",
+        "Metrópoles", "Exame", "ESPN Brasil", "Olhar Digital", "Adrenaline",
+        "Nintendo Blast"
     )
     if (item.sourceName in knownSources) return true
     val host = runCatching { URI(item.link).host?.lowercase() }.getOrNull().orEmpty()
     return listOf(
         "g1.globo.com", "ge.globo.com", "uol.com.br", "cnnbrasil.com.br",
         "agenciabrasil.ebc.com.br", "tecnoblog.net", "canaltech.com.br",
-        "estadao.com.br", "tecmundo.com.br", "br.ign.com", "gamevicio.com"
+        "estadao.com.br", "tecmundo.com.br", "br.ign.com", "gamevicio.com",
+        "folha.uol.com.br", "poder360.com.br", "metropoles.com", "exame.com",
+        "espn.com.br", "olhardigital.com.br", "adrenaline.com.br",
+        "nintendoblast.com.br"
     ).any { host == it || host.endsWith(".$it") }
 }
 
@@ -701,7 +711,9 @@ internal fun SourceConfig.isArticleUrl(url: String): Boolean {
             host == requiredPathPrefixHostSuffix ||
             host.endsWith(".$requiredPathPrefixHostSuffix"))
     if (prefixApplies && !path.startsWith(requiredPathPrefix!!)) return false
-    if (requiredPathContains != null && requiredPathContains !in path) return false
+    if (requiredPathContains != null && requiredPathContains !in path &&
+        alsoAllowedPathFragments.none { it in path }
+    ) return false
     if (excludedPathFragments.any { it in path }) return false
     if (listOf(
             "/login", "/assine", "/busca", "/search", "/tag/", "/tags/",
@@ -736,7 +748,9 @@ internal fun SourceConfig.isRssArticleUrl(url: String): Boolean {
             host == requiredPathPrefixHostSuffix ||
             host.endsWith(".$requiredPathPrefixHostSuffix"))
     if (prefixApplies && !path.startsWith(requiredPathPrefix!!)) return false
-    if (requiredPathContains != null && requiredPathContains !in path) return false
+    if (requiredPathContains != null && requiredPathContains !in path &&
+        alsoAllowedPathFragments.none { it in path }
+    ) return false
     if (excludedPathFragments.any { it in path }) return false
     if (listOf(
             "/login", "/assine", "/busca", "/search", "/tag/", "/tags/",
@@ -766,6 +780,29 @@ class HomepageAdapter(
     private val origin: NewsOrigin = NewsOrigin.HOMEPAGE
 ) : NewsSourceAdapter {
 
+    // Contadores desta varredura (uma instância por busca de página).
+    private var linksRead = 0
+    private var ignoredHeadlineLike = 0
+    private val ignoredSamples = LinkedHashMap<String, String>()
+
+    /**
+     * Guarda amostra de link do próprio portal que parece manchete mas foi
+     * barrado pelas regras de caminho, para a tela de saúde mostrar o que
+     * a varredura está deixando passar.
+     */
+    private fun noteIgnored(url: String, innerHtml: String) {
+        val uri = runCatching { URI(url) }.getOrNull() ?: return
+        val host = uri.host?.lowercase() ?: return
+        if (config.hostSuffixes.none { host == it || host.endsWith(".$it") }) return
+        val text = stripHtml(innerHtml)
+        if (text.length !in MIN_TITLE..MAX_TITLE) return
+        ignoredHeadlineLike++
+        if (ignoredSamples.size < MAX_IGNORED_SAMPLES) {
+            val shown = host.removePrefix("www.") + (uri.path ?: "")
+            ignoredSamples.putIfAbsent(shown.take(110), text.take(90))
+        }
+    }
+
     override suspend fun fetch(): List<NewsItem> {
         val html = httpGet(
             pageUrl,
@@ -778,6 +815,20 @@ class HomepageAdapter(
         items += extractFromAnchors(html)
         items += extractFromEmbeddedJson(html)
         val deduped = applyCardDomTimes(dedupe(items), html)
+        if (origin == NewsOrigin.HOMEPAGE) {
+            ScanDiagnostics.record(
+                HomepageScanReport(
+                    sourceName = config.name,
+                    pageUrl = pageUrl,
+                    linksRead = linksRead,
+                    accepted = deduped.size,
+                    ignoredHeadlineLike = ignoredHeadlineLike,
+                    ignoredSamples = ignoredSamples.entries
+                        .map { it.value to it.key },
+                    atMillis = System.currentTimeMillis()
+                )
+            )
+        }
         if (deduped.isEmpty()) {
             throw EmptySourceException("Nenhuma manchete reconhecida na página")
         }
@@ -1009,7 +1060,11 @@ class HomepageAdapter(
             val inner = match.groupValues[2]
             val href = hrefRegex.find(attrs)?.groupValues?.get(1) ?: continue
             val resolved = resolve(href) ?: continue
-            if (!isArticleUrl(resolved)) continue
+            linksRead++
+            if (!isArticleUrl(resolved)) {
+                noteIgnored(resolved, inner)
+                continue
+            }
 
             val imageMatches = imgRegex.findAll(inner).toList()
             val imgAttrs = imageMatches.firstOrNull()?.groupValues?.get(1).orEmpty()
@@ -1281,6 +1336,7 @@ class HomepageAdapter(
         private const val MIN_TITLE = 18
         private const val MAX_TITLE = 220
         private const val MAX_ITEMS = 80
+        private const val MAX_IGNORED_SAMPLES = 12
         private const val MAX_PAGE_BYTES = 5 * 1024 * 1024
         private val NAV_WORDS = listOf("assine", "entrar", "menu", "veja mais", "leia mais")
     }
@@ -1388,9 +1444,21 @@ class RssFallbackAdapter(
                 XmlPullParser.END_TAG -> {
                     val tag = parser.name?.lowercase()
                     if ((tag == "item" || tag == "entry") && inItem) {
-                        val cleanTitle = stripHtml(title)
-                            .removeSuffix(" - ${config.name.substringBefore(" —")}")
-                            .trim()
+                        val isGoogleNewsFeed = feedUrl
+                            ?.contains("news.google.com", ignoreCase = true) == true
+                        val plainTitle = stripHtml(title)
+                        val sourceSuffix = " - ${config.name.substringBefore(" —")}"
+                        // Google News sempre acrescenta " - Veículo" ao título
+                        // (às vezes com outra grafia do nome). Sem remover,
+                        // a mesma matéria da homepage não casava por título
+                        // e aparecia duplicada, com o sufixo à mostra.
+                        val cleanTitle = when {
+                            isGoogleNewsFeed ->
+                                plainTitle.substringBeforeLast(" - ", plainTitle)
+                            plainTitle.endsWith(sourceSuffix, ignoreCase = true) ->
+                                plainTitle.dropLast(sourceSuffix.length)
+                            else -> plainTitle
+                        }.trim()
                         val rawLink = decodeEntities(link.trim())
                         val resolvedLink = runCatching {
                             URI(config.homepageUrl).resolve(rawLink).toString()
@@ -1400,8 +1468,6 @@ class RssFallbackAdapter(
                         // caminho da homepage. Google News RSS traz link de
                         // redirecionamento do próprio Google, então não dá
                         // para aplicar host/caminho do portal nesse caso.
-                        val isGoogleNewsFeed = feedUrl
-                            ?.contains("news.google.com", ignoreCase = true) == true
                         val linkOk = cleanLink.startsWith("http") &&
                             (isGoogleNewsFeed || config.isRssArticleUrl(cleanLink))
                         if (cleanTitle.length >= 10 && linkOk) {
